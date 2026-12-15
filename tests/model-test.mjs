@@ -68,7 +68,7 @@ console.log("parseLocations / groupLocations")
 {
   const raw = readFileSync(join(dir, "fixtures", "locations.txt"), "utf8")
   const list = Model.parseLocations(raw)
-  ok("parses all rows", list.length === 10, "got " + list.length)
+  ok("parses all rows", list.length === 11, "got " + list.length)
   const best = list[0]
   eq("best region", best.region, "Best Location")
   eq("best city", best.city, "Comfort Zone")

@@ -62,6 +62,9 @@ ShellRoot {
   }
   function check(ok, what) { if (!ok) console.error("WINDOW_FAIL",what) }
   function key(code, mods) { keys.keyClick(code,mods || Qt.NoModifier,1) }
+  function toggleStar(selector) {
+    vpn.send({action:"star",row:vpn.destinations.find(r=>r.args[0]===selector)})
+  }
   function capture(name) {
     const path = Quickshell.env("XDG_RUNTIME_DIR")+"/sample-"+name+".png"
     frame.grabToImage(result=>result.saveToFile(path))
@@ -85,18 +88,27 @@ ShellRoot {
         vpn.rxHistory=[300,400,5000,2450,100,1200,700,1100,4000,2400,500,150,100,500,900,1300,580,2000,1500,300,300,1200,600,450,500,2400,900,1700,850,810,1200,850,1300,700,950,660,540,700,3500,1150,450,1500,1300,700,350,300,460,890,1200,400,870,1700,250,580,330,1200,600,500,950,560]
         vpn.txHistory=vpn.rxHistory.map((v,i)=>Math.round(v*(i%5)*0.09))
         vpn.rxRate=12700; vpn.txRate=760; vpn.uptimeSec=913; vpn.sessionRx=17450000; vpn.sessionTx=2311134
-        vpn.send({action:"star",row:vpn.destinations.find(r=>r.kind==="city" && r.title==="Montreal")})
+        harness.toggleStar("static")
+        harness.toggleStar("The 6")
+        harness.toggleStar("Cub")
         break
       case 2:
-        harness.check(vpn.data.stars.length===1,"saved favourite")
+        if (vpn.busy || vpn.queue.length) { harness.step--; break }
+        harness.check(vpn.data.stars.map(row=>row.args[0]).join(",")==="static,The 6,Cub","saved favourites")
         barStrip.grabToImage(result=>result.saveToFile(Quickshell.env("XDG_RUNTIME_DIR")+"/sample-bar.png"),Qt.size(240,78))
         harness.capture("main")
         break
       case 3:
+        harness.toggleStar("static")
+        harness.toggleStar("The 6")
         harness.key(Qt.Key_T); harness.key(Qt.Key_O); harness.key(Qt.Key_R)
         harness.check(win.activeFocusItem.text === "tor","type directly into search")
         break
-      case 4: harness.capture("search"); break
+      case 4:
+        if (vpn.busy || vpn.queue.length) { harness.step--; break }
+        harness.check(vpn.data.stars.length === 1 && vpn.data.stars[0].args[0] === "Cub","remove exact favourites")
+        harness.capture("search")
+        break
       case 5:
         harness.check(vpn.openShortcut==="Super+Shift+V","installed shortcut label")
         harness.priorFocus=win.activeFocusItem

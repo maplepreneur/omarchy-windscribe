@@ -2,6 +2,7 @@ Best Location - Comfort Zone (10 Gbps)
 Canada East - Toronto - Comfort Zone (10 Gbps)
 Canada East - Toronto - The 6 (10 Gbps)
 Canada East - Montreal - Harbour
+US East - Chicago - Cub (10 Gbps)
 US East - New York - Big Apple (10 Gbps)
 US East - New York - Empire (Disabled)
 Japan - Tokyo - Arcade (Pro)

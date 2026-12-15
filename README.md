@@ -83,6 +83,8 @@ Type a country, region, city, datacentre, profile name or static address. For ex
 
 To pick a Toronto server, click the server count on the Toronto city row or highlight the city and press **→**. Highlight **The 6**. Searching for *The Six* or *The 6* also finds it. Press **F** to save that server, **Ctrl+N** to start a profile with it selected, or **Enter** to connect. The server name identifies a Windscribe datacentre. Its IP can change.
 
+Look for the same icon in search, favourites, recent locations and profile menus. A house marks a static IP, a pin means any server in a city, and a flag means any server in a region. Named servers have individual icons, including a clawed basketball for Toronto’s **The 6** and a bear for Chicago’s **Cub**. The artwork is bundled with the plugin and follows your theme. New names use a server rack until they get their own drawing.
+
 Choose the **static IP** row when a service expects that address. The manager compares the VPN address reported by Windscribe with the exact static IP. A city match alone cannot verify a static address. Rotation is for ordinary connections.
 
 The map uses bundled coordinates. Click a city on the map to filter the list. On smaller screens, open **Details** for the map and traffic graph. The graph samples the first matching `utun` interface once a second while the window is open. It may be inaccurate with multiple tunnels.
