@@ -6,7 +6,7 @@ body:
     id: what
     attributes:
       label: What happened?
-      description: What you did, what you expected, what you saw instead. Screenshots welcome; the panel shows no account details, only usage and plan.
+      description: What you did, what you expected and what you saw. Hide IP addresses, profile names, locations and other private details in screenshots.
     validations:
       required: true
   - type: textarea
