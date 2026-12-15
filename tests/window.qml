@@ -65,9 +65,69 @@ ShellRoot {
   function toggleStar(selector) {
     vpn.send({action:"star",row:vpn.destinations.find(r=>r.args[0]===selector)})
   }
+  // Never render address digits into release screenshots. Mask even the
+  // simulated addresses, then draw a soft blur over the empty span.
+  Component {
+    id: maskedAddress
+    Item {
+      id: mask
+      required property string prefix
+      required property string suffix
+      required property int length
+      property bool masking: true
+      Binding {
+        when: mask.masking
+        target: mask.parent
+        property: "text"
+        value: mask.prefix + " ".repeat(mask.length) + mask.suffix
+      }
+      FontMetrics { id: metrics; font: mask.parent.font }
+      x: metrics.advanceWidth(prefix)
+      width: metrics.advanceWidth("0".repeat(length))
+      height: parent.height
+      Repeater {
+        model: 7
+        Rectangle {
+          required property int index
+          anchors.centerIn: parent
+          width: mask.width - 6 + index * 2
+          height: 2 + index * 2
+          radius: height / 2
+          color: mask.parent.color
+          opacity: (7 - index) * 0.022
+        }
+      }
+    }
+  }
+  function maskAddresses(item, masks) {
+    if (!item.visible) return
+    if (item instanceof Text) {
+      const match = /\b(?:\d{1,3}\.){3}\d{1,3}\b/.exec(item.text)
+      if (match) {
+        masks.push(maskedAddress.createObject(item, {
+          prefix: item.text.slice(0, match.index), length: match[0].length,
+          suffix: item.text.slice(match.index + match[0].length)
+        }))
+      }
+      return
+    }
+    for (const child of item.children) maskAddresses(child, masks)
+  }
   function capture(name) {
     const path = Quickshell.env("XDG_RUNTIME_DIR")+"/sample-"+name+".png"
-    frame.grabToImage(result=>result.saveToFile(path))
+    const masks = []
+    maskAddresses(frame, masks)
+    if (["main","search","light","shortcuts"].includes(name))
+      check(masks.length >= 2, "mask both static IP labels in " + name)
+    if (["compact","profile"].includes(name))
+      check(masks.length >= 1, "mask static IP in " + name)
+    frame.grabToImage(result=>{
+      check(result.saveToFile(path), "save " + name)
+      for (const mask of masks) if (mask) {
+        mask.masking = false
+        mask.destroy()
+      }
+    })
   }
   Timer {
     running:true; repeat:true; interval:400
@@ -149,60 +209,62 @@ ShellRoot {
         break
       case 17:
         harness.capture("light")
+        break
+      case 18:
         view.navigate("locations","203.0.113.24")
         harness.key(Qt.Key_Down); harness.key(Qt.Key_Down)
         harness.key(Qt.Key_Return)
         break
-      case 18:
+      case 19:
         harness.check(!!(vpn.data.pending || (vpn.data.recents || []).length),"connect on Enter")
         harness.key(Qt.Key_N,Qt.ControlModifier)
         break
-      case 19:
+      case 20:
         harness.check(view.page === "profile","new profile shortcut")
         view.back()
         vpn.send({action:"stop"})
         break
-      case 20:
+      case 21:
         if (!vpn.data.paused || vpn.connected) { harness.step--; break }
         harness.check(vpn.actual.mode === "Always On" && !vpn.connected,"offline Always On")
         harness.key(Qt.Key_2,Qt.ControlModifier)
         break
-      case 21:
+      case 22:
         harness.key(Qt.Key_Tab)
         harness.check(win.activeFocusItem.text === "Use Auto","mode control reachable offline")
         harness.key(Qt.Key_Return)
         break
-      case 22:
+      case 23:
         harness.check(!!vpn.prompt,"changing Always On needs confirmation")
         harness.key(Qt.Key_Escape)
         harness.check(!view.dialog && vpn.actual.mode === "Always On","cancel preserves firewall mode")
         vpn.change("mode","Auto")
         break
-      case 23:
+      case 24:
         harness.check(!!vpn.prompt,"ask again after cancellation")
         harness.key(Qt.Key_Tab); harness.key(Qt.Key_Return)
         break
-      case 24:
+      case 25:
         harness.check(vpn.actual.mode === "Auto" && vpn.firewallLabel === "On","Auto can leave the firewall on")
         vpn.changeFirewall()
         break
-      case 25:
+      case 26:
         harness.check(!!vpn.prompt,"turning off live firewall requires its own confirmation")
         harness.key(Qt.Key_Tab); harness.key(Qt.Key_Return)
         break
-      case 26:
+      case 27:
         harness.check(vpn.firewallLabel === "Off" && vpn.data.paused,"unblock internet without resuming")
         view.navigate("locations","tor")
         harness.key(Qt.Key_Down); harness.key(Qt.Key_Down); harness.key(Qt.Key_Down)
         harness.key(Qt.Key_Right); harness.key(Qt.Key_Down)
         harness.key(Qt.Key_F)
         break
-      case 27:
+      case 28:
         harness.check(vpn.data.stars.some(row=>row.args[0]==="The 6"),"star specific Toronto server")
         harness.capture("servers")
         harness.key(Qt.Key_Return)
         break
-      case 28:
+      case 29:
         harness.check(vpn.data.pending?.args[0]==="The 6","Enter connects to the chosen server after starring")
         harness.key(Qt.Key_Left)
         harness.key(Qt.Key_Slash)
@@ -211,13 +273,13 @@ ShellRoot {
         vpn.panelOpen=false
         barIcon.children[0].triggerPress(Qt.LeftButton)
         break
-      case 29:
+      case 30:
         if (!integration?.started && harness.attempts++ < 12) { harness.step--; break }
         harness.check(!!integration?.peer,"independent Windscribe window linked to the bar")
         harness.check(vpn.panelOpen,"click W to open manager")
         vpn.open("protection")
         break
-      case 30:
+      case 31:
         vpn.close()
         harness.check(!vpn.panelOpen,"closing manager detaches traffic polling")
         console.log("WINDOW_OK"); Qt.quit()
