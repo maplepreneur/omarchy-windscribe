@@ -83,6 +83,8 @@ Type a country, region, city, datacentre, profile name or static address. For ex
 
 To pick a Toronto server, click the server count on the Toronto city row or highlight the city and press **→**. Highlight **The 6**. Searching for *The Six* or *The 6* also finds it. Press **F** to save that server, **Ctrl+N** to start a profile with it selected, or **Enter** to connect. The server name identifies a Windscribe datacentre. Its IP can change.
 
+Look for the same icon in search, favourites, recent locations and profile menus. A house marks a static IP, a pin means any server in a city, and a flag means any server in a region. Named servers have individual icons, including a clawed basketball for Toronto’s **The 6** and a bear for Chicago’s **Cub**. The artwork is bundled with the plugin and follows your theme. New names use a server rack until they get their own drawing.
+
 Choose the **static IP** row when a service expects that address. The manager compares the VPN address reported by Windscribe with the exact static IP. A city match alone cannot verify a static address. Rotation is for ordinary connections.
 
 The map uses bundled coordinates. Click a city on the map to filter the list. On smaller screens, open **Details** for the map and traffic graph. The graph samples the first matching `utun` interface once a second while the window is open. It may be inaccurate with multiple tunnels.
@@ -121,7 +123,7 @@ If a hotel or airport needs a login page before the VPN can connect, join its Wi
 
 Use **Don’t resume** to stay disconnected after sign-in. If the manager cannot identify a connection started elsewhere, it asks you to choose a destination. If NetworkManager has connectivity checks disabled, use **Restore now** as soon as you finish signing in.
 
-The five-minute deadline starts recovery. An unavailable service, sleep or shutdown can delay completion. If the manager cannot confirm protection, check the firewall and retry restoration before using sensitive apps. See [recovery details](SECURITY.md#temporary-wi-fi-access).
+The five-minute deadline starts recovery. **Before logging out or restarting, choose Restore now and confirm the firewall mode.** Ending the session during sign-in can leave Always On set to Auto until the manager runs again. If the manager cannot confirm protection, check the firewall and retry restoration before using sensitive apps. See [recovery details](SECURITY.md#temporary-wi-fi-access).
 
 ## Split tunneling
 
@@ -138,6 +140,8 @@ This table assumes a connected VPN. Include needs at least one valid selection. 
 Enter `example.com` and `www.example.com` separately. Hostnames resolve to addresses, so other sites sharing an address may follow the same rule. Rules can require a protected reconnect. Restart affected apps to refresh existing connections. A saved rule alone cannot confirm where traffic goes.
 
 ## Updates and removal
+
+**Upgrading from a checkout installed before 2.1.0?** The repository history was rewritten to remove private data. The normal updater cannot fast-forward those installations. Finish Wi-Fi sign-in, end any active profile, and save any local edits. Follow the removal instructions below, then [install a fresh copy](#setup). Keep your local state directory. Future updates use the normal command.
 
 Omarchy installs and updates from the repository’s default branch (`main`). The [marketplace listing](https://plugins.omarchy.org/plugin.html?id=io.github.maplepreneur.omarchy-windscribe) verifies a specific commit, which can be older than the code you install. Review the proposed changes before accepting an update.
 

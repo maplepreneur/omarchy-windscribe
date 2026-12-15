@@ -34,11 +34,22 @@ EditorButton {
     value = next
     changed(next)
   }
-  text: choices.find(o => o.value === value)?.label || value || placeholderText
+  readonly property var choice: choices.find(o => o.value === value)
+  readonly property real iconSpace: Commons.Style.space(25)
+  text: choice?.label || value || placeholderText
+  leftPadding: horizontalPadding + (choice?.destination ? iconSpace : 0)
   rightPadding: Commons.Style.space(32)
   leftAligned: true
   onClicked: open()
   Keys.onDownPressed: open()
+
+  LocationIcon {
+    anchors.left: parent.left
+    anchors.leftMargin: control.horizontalPadding
+    anchors.verticalCenter: parent.verticalCenter
+    iconSize: Commons.Style.space(18)
+    destination: control.choice?.destination
+  }
 
   EditorLabel {
     anchors.right: parent.right
@@ -121,9 +132,16 @@ EditorButton {
           height: popup.rowHeight
           color: ListView.isCurrentItem ? Qt.alpha(Commons.Color.accent, 0.16)
                 : hover.hovered ? Qt.alpha(control.ink, 0.08) : "transparent"
+          LocationIcon {
+            anchors.left: parent.left
+            anchors.leftMargin: Commons.Style.spacing.controlPaddingX
+            anchors.verticalCenter: parent.verticalCenter
+            iconSize: Commons.Style.space(18)
+            destination: row.modelData.destination
+          }
           EditorLabel {
             anchors.fill: parent
-            anchors.leftMargin: Commons.Style.spacing.controlPaddingX
+            anchors.leftMargin: Commons.Style.spacing.controlPaddingX + (row.modelData.destination ? control.iconSpace : 0)
             anchors.rightMargin: Commons.Style.spacing.huge
             text: row.modelData.label
             font.bold: row.modelData.value === control.value

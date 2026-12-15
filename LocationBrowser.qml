@@ -207,12 +207,10 @@ FocusScope {
             }
             RowLayout {
               anchors.fill:parent; anchors.leftMargin:10; anchors.rightMargin:4; spacing:9
-              EditorLabel {
-                text: result.r.profile ? "◆" : result.r.kind === "static" ? "IP" : result.r.kind === "best" ? "↯" :
-                       result.r.kind === "region" ? "◎" : result.r.kind === "server" ? "≡" : "○"
+              LocationIcon {
+                destination: result.r.row
                 color: result.r.profile ? root.vpn.themeColor(result.r.profile.color) : root.ink
-                font.bold:true; horizontalAlignment: Text.AlignHCenter
-                Layout.preferredWidth:Commons.Style.space(21)
+                opacity: result.r.reason ? 0.6 : 1
               }
               ColumnLayout {
                 Layout.fillWidth:true; spacing:1

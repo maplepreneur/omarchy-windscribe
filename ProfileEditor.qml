@@ -80,14 +80,15 @@ FocusScope {
       if (dest.disabled || dest.ambiguous) continue
       const isStatic = dest.args[0] === "static"
       const detail = isStatic ? "Static IP · " + dest.args[1] : dest.subtitle
-      options.push({ value: Model.destinationKey(dest), label: dest.title + (detail ? " · " + detail : "") })
+      options.push({ value: Model.destinationKey(dest), destination: dest,
+                     label: dest.title + (detail ? " · " + detail : "") })
     }
     // Offline edits must preserve the exact destination, even if Windscribe
     // hasn't returned the account's static addresses or location list yet.
     const selected = current && Model.resolveDestination(catalog, current)
     if (selected && selected.reason) {
       const detail = current.args[0] === "static" ? current.args[1] : current.region
-      options.push({ value: Model.destinationKey(selected.row), label: current.title
+      options.push({ value: Model.destinationKey(selected.row), destination: selected.row, label: current.title
                      + (detail && detail !== current.title ? " · " + detail : "") + " (" + selected.reason + ")" })
     }
     return options
