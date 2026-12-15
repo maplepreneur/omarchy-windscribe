@@ -119,11 +119,11 @@ If a hotel or airport needs a login page before the VPN can connect, join its Wi
 
 1. If asked, disable Windscribe’s own Auto-connect and choose **Wi-Fi sign-in** again. Sign-in needs one active Wi-Fi connection, NetworkManager, a working local Windscribe service, a systemd user session and Omarchy’s web app launcher.
 2. Review the warning and confirm this sign-in. **Other apps can use the network outside the VPN while the firewall is off.** The W shows a warning during the exception.
-3. Sign in through the browser. Restoration starts when that Wi-Fi has internet access, when you leave it, or after five minutes. Use **Restore now** at any time. The previous connection can resume after restoration unless you deliberately paused it.
+3. Sign in through the browser. Recovery starts when Wi-Fi gets internet access, you leave the network, you log out, or five minutes pass. Choose **Restore now** to finish sooner. The previous connection can resume after recovery unless you deliberately paused it.
 
 Use **Don’t resume** to stay disconnected after sign-in. If the manager cannot identify a connection started elsewhere, it asks you to choose a destination. If NetworkManager has connectivity checks disabled, use **Restore now** as soon as you finish signing in.
 
-The five-minute deadline starts recovery. **Before logging out or restarting, choose Restore now and confirm the firewall mode.** Ending the session during sign-in can leave Always On set to Auto until the manager runs again. If the manager cannot confirm protection, check the firewall and retry restoration before using sensitive apps. See [recovery details](SECURITY.md#temporary-wi-fi-access).
+**You can log out or restart without opening the manager first.** Before turning off the firewall, the plugin registers recovery with systemd. If shutdown interrupts recovery, systemd tries again at login, even if the W is closed. After sudden power loss, network traffic before login may be unprotected. If protection remains unconfirmed, choose **Restore now** and check the firewall before using sensitive apps. See [recovery details](SECURITY.md#temporary-wi-fi-access).
 
 ## Split tunneling
 

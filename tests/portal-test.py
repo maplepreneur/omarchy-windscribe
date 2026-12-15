@@ -15,7 +15,7 @@ import portal
 class PortalTest(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=directory,
+        self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=directory, XDG_CONFIG_HOME=directory,
                                      XDG_RUNTIME_DIR=directory, NOTIFY_SOCKET="@fake"))
         self.run = self.enterContext(patch.object(portal.subprocess, "run", side_effect=self.command))
         self.browser = self.enterContext(patch.object(portal.subprocess, "Popen"))
@@ -42,6 +42,15 @@ class PortalTest(unittest.TestCase):
     def sleep(self, seconds):
         self.clock.return_value += seconds
 
+    def run_original_worker(self):
+        # The real watcher reads "starting", signals readiness, then waits for
+        # begin() to release the CLI lock with the journal in "open".
+        rec = portal._load()
+        load = portal._load
+        first = [{"phase": "starting", "id": rec["id"]}]
+        with patch.object(portal, "_load", side_effect=lambda: first.pop() if first else load()):
+            portal._watch(rec["id"])
+
     def apply(self, changes, expected):
         for key, val in expected.items():
             self.assertEqual(self.prefs[key], val)
@@ -59,9 +68,20 @@ class PortalTest(unittest.TestCase):
         if cmd in self.failures or tuple(args) in self.failures:
             raise subprocess.TimeoutExpired(argv, timeout=1)
 
-        if cmd == "systemd-run":
-            self.assertIn("--property=Type=notify", args)
-            self.assertEqual(portal._load()["id"], args[-1])
+        if cmd == "systemctl":
+            self.assertEqual(args[0], "--user")
+            if args[1:] in (["daemon-reload"], ["is-active", "--quiet", "graphical-session.target"]):
+                return response()
+            prepare, watch = portal._units(portal._load()["id"])
+            if args[1:] == ["is-active", "--quiet", watch.name]:
+                return response()
+            if args[1] == "show":
+                self.assertIn(args[2], ("default.target", "graphical-session.target"))
+                self.assertEqual(args[3:], ["--property=Wants", "--value"])
+                wants = prepare.parent / (args[2] + ".wants")
+                return response(" ".join(p.name for p in wants.iterdir() if p.is_file()))
+            self.assertEqual(args[1:], ["start", watch.name])
+            self.assertIn("Type=notify", watch.read_text())
             self.actions.append("ready")
             return response()
         if cmd == "busctl":
@@ -106,7 +126,7 @@ class PortalTest(unittest.TestCase):
         rec = portal._load()
         self.assertFalse(portal._due(rec))  # NetworkManager's global result is already full.
         self.connectivity = "full"
-        portal._watch(rec["id"])
+        self.run_original_worker()
         self.assertEqual(self.actions[-2:], ["firewall on", "Always On"])
         self.assertTrue(self.on)
         self.assertFalse(portal.inspect())
@@ -125,17 +145,107 @@ class PortalTest(unittest.TestCase):
         self.assertEqual(portal.restore(), {})
         self.assertEqual(self.actions.count("firewall on"), 1)
 
-    def test_reboot_restores_immediately(self):
+    def test_manager_also_recovers_after_reboot(self):
         portal.begin()
         self.boot.return_value = "boot-2"
         self.clock.return_value = 1
         self.assertEqual(portal.inspect(), {})
         self.assertTrue(self.on)
 
+    def test_logout_restores_before_the_deadline_and_cleans_units(self):
+        self.prefs["mode"] = "Always On+"
+        portal.begin()
+        token = portal._load()["id"]
+        prepare, watch = portal._units(token)
+        self.assertIn("Before=windscribe.service", prepare.read_text())
+        self.assertIn("--prepare " + token, prepare.read_text())
+        self.assertIn(f"After={prepare.name} windscribe.service", watch.read_text())
+        self.assertIn("PartOf=graphical-session.target windscribe.service", watch.read_text())
+        self.assertIn("ExecStopPost=", watch.read_text())
+        self.assertIn("--stop " + token, watch.read_text())
+        for unit in (prepare, watch):
+            for target in ("default.target", "graphical-session.target"):
+                self.assertEqual((unit.parent / (target + ".wants") / unit.name).resolve(), unit)
+        portal._session(token, stopping=True)
+        self.assertEqual(self.actions[-2:], ["Always On+", "firewall on"])
+        self.assertTrue(self.on)
+        self.assertFalse(portal._load())
+        self.assertFalse(list(watch.parent.rglob("*.service")))
+
+    def test_reboot_prepares_saved_policy_before_cli_then_confirms_without_manager(self):
+        portal.begin()
+        token = portal._load()["id"]
+        self.boot.return_value = "new-boot"
+        self.run.reset_mock()
+        portal._session(token, stopping=False)
+        self.run.assert_not_called()
+        self.assertEqual(self.prefs["mode"], "Always On")
+        self.assertEqual(portal._load()["phase"], "restoring")
+        self.assertTrue(all(unit.exists() for unit in portal._units(token)))
+        portal._watch(token)
+        self.assertTrue(self.on)
+        self.assertFalse(portal._load())
+
+    def test_same_boot_new_user_session_never_continues_the_exception(self):
+        portal.begin()
+        token = portal._load()["id"]
+        portal._session(token, stopping=False)
+        portal._watch(token)
+        self.assertTrue(self.on)
+        self.assertEqual(self.clock.return_value, 12)
+        self.assertFalse(portal._load())
+
+    def test_restarted_watcher_does_not_trust_an_open_journal(self):
+        portal.begin()
+        portal._watch(portal._load()["id"])
+        self.assertTrue(self.on)
+        self.assertEqual(self.clock.return_value, 12)
+        self.assertFalse(portal._load())
+
+    def test_missing_cli_at_logout_preserves_policy_and_login_retry(self):
+        portal.begin()
+        token = portal._load()["id"]
+        self.failures.add("windscribe-cli")
+        with self.assertRaisesRegex(RuntimeError, "Protection not confirmed"):
+            portal._session(token, stopping=True)
+        self.assertEqual(self.prefs["mode"], "Always On")
+        self.assertTrue(portal._load()["error"])
+        self.assertTrue(all(unit.exists() for unit in portal._units(token)))
+        self.failures.clear()
+        portal._session(token, stopping=False)
+        portal._watch(token)
+        self.assertTrue(self.on)
+        self.assertFalse(portal._load())
+
+    def test_old_session_hook_rechecks_token_under_lock(self):
+        portal.begin()
+        token = portal._load()["id"]
+        def replace(*_):
+            portal.restore()
+            portal.begin()
+        with patch.object(portal.fcntl, "flock", side_effect=replace):
+            portal._session(token, stopping=True)
+        portal._session(token, stopping=False)
+        self.assertNotEqual(token, portal._load()["id"])
+        self.assertEqual(portal._load()["phase"], "open")
+        self.assertEqual(self.prefs["mode"], "Auto")
+        self.assertFalse(self.on)
+
+    def test_login_preserves_external_mode_for_review(self):
+        portal.begin()
+        token = portal._load()["id"]
+        self.prefs["mode"] = "Manual"
+        portal._session(token, stopping=False)
+        portal._watch(token)
+        portal._session(token, stopping=True)
+        self.assertEqual(self.prefs["mode"], "Manual")
+        self.assertEqual(self.actions.count("firewall on"), 1)
+        self.assertEqual(portal.inspect()["conflict"]["current"], "Manual")
+
     def test_leaving_wifi_restores_even_if_internet_unavailable(self):
         portal.begin()
         self.activation = "8"  # New association to the same profile.
-        portal._watch(portal._load()["id"])
+        self.run_original_worker()
         self.assertTrue(self.on)
         self.assertFalse(portal.inspect())
 
@@ -170,7 +280,7 @@ class PortalTest(unittest.TestCase):
         self.assertTrue(portal._due(rec))
         self.activation = "7"
         self.sleep(299)
-        portal._watch(rec["id"])
+        self.run_original_worker()
         self.assertEqual(self.clock.return_value, rec["until"])
         self.assertTrue(self.on)
 
@@ -182,12 +292,14 @@ class PortalTest(unittest.TestCase):
         self.assertTrue(portal._due(portal._load()))
 
     def test_stale_worker_cannot_restore_new_session(self):
+        portal._watch("0" * 32)
         portal.begin()
         token = portal._load()["id"]
         portal.restore()
         portal.begin()
         self.connectivity = "full"
         portal._watch(token)
+        self.socket.assert_not_called()
         self.assertFalse(self.on)
         self.assertTrue(portal.inspect()["active"])
 
@@ -216,7 +328,7 @@ class PortalTest(unittest.TestCase):
         portal.begin()
         rec = portal._load()
         self.sleep(297)
-        portal._watch(rec["id"])
+        self.run_original_worker()
         self.assertEqual(self.clock.return_value, rec["until"])
         self.assertTrue(self.on)
         self.assertFalse(portal.inspect())
@@ -260,13 +372,70 @@ class PortalTest(unittest.TestCase):
         self.assertFalse(self.actions)
 
     def test_worker_failure_aborts_before_any_mutation(self):
-        self.failures.add("systemd-run")
+        self.failures.add("systemctl")
         with self.assertRaisesRegex(RuntimeError, "left intact"):
             portal.begin()
         self.assertFalse(self.actions)
         self.assertFalse(portal.inspect())
         self.assertTrue(self.on)
         self.assertFalse(self.browser.called)
+
+    def test_partial_install_never_replaces_or_deletes_an_existing_service(self):
+        token = "1" * 32
+        prepare, watch = portal._units(token)
+        watch.parent.mkdir(parents=True)
+        watch.write_text("existing service")
+        with patch.object(portal.secrets, "token_hex", return_value=token):
+            with self.assertRaisesRegex(RuntimeError, "left intact"):
+                portal.begin()
+        self.assertFalse(prepare.exists())
+        self.assertEqual(watch.read_text(), "existing service")
+        self.assertFalse(self.actions)
+        self.assertFalse(portal._load())
+
+    def test_missing_login_dependency_refuses_sign_in_and_removes_partial_setup(self):
+        def missing(argv, **options):
+            if argv[:4] == ["systemctl", "--user", "show", "graphical-session.target"]:
+                return subprocess.CompletedProcess(argv, 0, stdout="unrelated.service")
+            return self.command(argv, **options)
+        self.run.side_effect = missing
+        with self.assertRaisesRegex(RuntimeError, "left intact"):
+            portal.begin()
+        self.assertFalse(self.actions)
+        self.assertFalse(portal._load())
+        self.assertFalse(list(portal._config().rglob("*.service")))
+
+    def test_worker_timeout_aborts_without_disconnecting(self):
+        def fail_start(argv, **options):
+            if argv[:3] == ["systemctl", "--user", "start"]:
+                raise subprocess.TimeoutExpired(argv, 8)
+            return self.command(argv, **options)
+        self.run.side_effect = fail_start
+        with self.assertRaisesRegex(RuntimeError, "left intact"):
+            portal.begin()
+        self.assertFalse(self.actions)
+        self.assertFalse(portal._load())
+        self.assertFalse(list(portal._config().rglob("*.service")))
+
+    def test_session_ending_during_setup_leaves_protection_intact(self):
+        self.failures.add(("--user", "is-active", "--quiet", "graphical-session.target"))
+        with self.assertRaisesRegex(RuntimeError, "left intact"):
+            portal.begin()
+        self.assertEqual(self.actions, ["ready"])
+        self.assertFalse(portal._load())
+        self.assertFalse(list(portal._config().rglob("*.service")))
+
+    def test_recovery_service_paths_are_literal_and_runtime_is_not_saved(self):
+        with patch.dict(os.environ, XDG_CONFIG_HOME='/home/try "100% $USER"',
+                        XDG_STATE_HOME='/home/state path', XDG_RUNTIME_DIR='/run/old'):
+            for unit in portal._unit_text("a" * 32):
+                self.assertIn(r'Environment="XDG_CONFIG_HOME=/home/try \"100%% $USER\""', unit)
+                self.assertIn('Environment="XDG_STATE_HOME=/home/state path"', unit)
+                self.assertIn("ExecStart=:", unit)
+                self.assertNotIn("/run/old", unit)
+        for bad in ("relative", "/dir\nExecStart=another"):
+            with self.assertRaises(RuntimeError):
+                portal._quote(bad)
 
     def test_partial_change_restores_always_on(self):
         self.failures.add(("firewall", "off"))

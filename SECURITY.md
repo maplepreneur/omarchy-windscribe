@@ -22,6 +22,7 @@ The manager window runs as a separate Quickshell client so the desktop can give 
 | `$XDG_STATE_HOME/omarchy-windscribe/manager-v2.json` | Profiles, static addresses, destinations, favourites, recent connections, pause and retry state, remembered approvals, previous preferences and pending recovery. Rules can contain executable paths, Flatpak IDs and private network destinations. |
 | `state.json` in the same directory | Original state retained for rollback from older installations. |
 | `portal.json` in the same directory | While sign-in is active or restoration remains pending, stores previous firewall state, a deadline, boot and operation identifiers, and a hash of the Wi-Fi connection identity. |
+| `$XDG_CONFIG_HOME/systemd/user/` | During sign-in, two `omarchy-windscribe-portal-*.service` files and links in `default.target.wants` and `graphical-session.target.wants`. These record the recovery command, paths and a random operation ID. |
 | `$XDG_CONFIG_HOME/Windscribe/windscribe_cli.conf` | Windscribe’s Linux CLI preferences. Changes may also leave a recovery journal or staged files beside this file. |
 | `$XDG_RUNTIME_DIR` | Coordination locks. The manager falls back to its state directory, and the preferences writer to the system temporary directory. |
 
@@ -43,8 +44,12 @@ When changing routes the manager requests the firewall, checks Always On mode be
 
 **The exception applies to the device.** With a disconnected tunnel and the firewall off, any app may send traffic outside the VPN. Pause sensitive activity before granting access. A network hint never authorizes lowering protection.
 
-After confirmation, the manager records recovery state and starts a temporary systemd user service before lowering the firewall. It opens `http://ping.omacom.io/nm-check.txt` in the browser to trigger the portal redirect. Confirm that the login page belongs to the expected network before sharing information. This flow leaves other VPN clients alone.
+After confirmation, the manager saves recovery state and registers two temporary systemd user services. It checks both login targets and waits for the watcher to read the matching journal before disconnecting or lowering the firewall. If setup fails, sign-in stops with the original protection intact. It opens `http://ping.omacom.io/nm-check.txt` in the browser to trigger the portal redirect. Confirm that the login page belongs to the expected network before sharing information.
 
-The worker checks the original Wi-Fi connection. Restoration starts on full connectivity there, leaving the network, manual restoration or the five-minute deadline. Sleep counts toward this deadline. The worker can survive an Omarchy shell restart but requires a running user session. A reboot, failed engine, power loss or missing helper can leave an interval without protection. A later manager start checks unfinished recovery.
+The watcher checks the original Wi-Fi connection. Recovery starts on full connectivity there, leaving the network, manual restoration or the five-minute deadline. Sleep counts toward this deadline. On logout or orderly shutdown, the watcher’s stop hook restores the saved policy before asking Windscribe to confirm the live firewall. It runs before the Windscribe user service stops.
+
+If recovery is interrupted, the next user session runs a preparation step before `windscribe.service` starts. It can restore the saved Always On or Always On+ mode without the CLI or internet. The watcher then retries live confirmation independently of Omarchy. External mode changes may require review. Once recovery is confirmed, the plugin removes the temporary services, links and journal.
+
+**A sudden power loss can leave a gap before login.** Switching to Auto during sign-in temporarily removes Windscribe’s boot protection. User services cannot run before the user manager starts. This plugin does not install a system-wide firewall or change system boot order.
 
 If restoration fails, use **Restore now**, check the local Windscribe service and confirm the firewall and connection status. Keep the plugin installed and preserve the recovery files until the manager confirms restoration. Do not assume that closing the window, logging out or waiting five minutes has restored the firewall.
