@@ -79,7 +79,9 @@ FocusScope {
       return
     }
     question = {title:"Sign in to Wi-Fi?", button:"Start sign-in",
-      reason:"Pause retries and temporarily turn off the Windscribe firewall. Other apps can use this network outside the VPN.\n\nRestoration starts when this Wi-Fi goes online, when you leave it or after five minutes. You can restore sooner.",
+      reason:"This turns off the firewall and pauses retries. Other apps can use Wi-Fi outside the VPN.\n\n" +
+        "Recovery starts when Wi-Fi goes online, you leave the network, you log out, or five minutes pass. Choose Restore now to end it sooner.\n\n" +
+        "If the computer loses power, traffic before your next login may be unprotected.",
       request:{action:"wifi",approved:true}}
   }
   function restoreWifi() {

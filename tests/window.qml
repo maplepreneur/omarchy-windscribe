@@ -182,7 +182,12 @@ ShellRoot {
         harness.key(Qt.Key_2,Qt.ControlModifier)
         break
       case 7: harness.check(view.page === "protection","protection shortcut"); harness.capture("protection"); break
-      case 8: view.wifiLogin(); harness.capture("wifi"); break
+      case 8:
+        view.wifiLogin()
+        harness.check(view.dialog.reason.includes("log out") && view.dialog.reason.includes("before your next login"),
+                      "explain session recovery and the pre-login gap before granting access")
+        harness.capture("wifi")
+        break
       case 9:
         harness.key(Qt.Key_Escape)
         harness.check(!view.dialog,"dismiss Wi-Fi warning without changing the VPN")
