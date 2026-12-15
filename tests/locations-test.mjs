@@ -14,6 +14,46 @@ const toronto = catalog.find(row => row.kind === "city" && row.title === "Toront
 const fixed = catalog.find(row => row.kind === "static")
 const work = { ...fixed, id: "p1", name: "Work", backup: { title: "Montréal", args: ["Montréal"] } }
 
+const icons = new Function(read("../LocationIcons.js").replace(/^\.pragma library/, "")
+  + "\nreturn { pathFor, servers, home, rack, pin, flag, layers, bolt }")()
+
+test("artwork follows the selector across lists, search and offline favourites", () => {
+  const six = catalog.find(r => r.args[0] === "The 6")
+  const cub = catalog.find(r => r.args[0] === "Cub")
+  const stars = [fixed, six, cub]
+  const expected = [icons.home, icons.servers["The 6"], icons.servers.Cub]
+  assert.equal(new Set(expected).size, 3)
+  for (const places of [catalog, []]) {
+    const rows = results(places, { stars }, favourites, "")
+    assert.deepEqual(rows.map(r => icons.pathFor(r.row)), expected)
+  }
+  assert.equal(icons.pathFor(results(catalog, {}, all, "the six")[0].row), expected[1])
+  assert.equal(icons.pathFor({ args: ["static", "203.0.113.90"] }), icons.home)
+  assert.equal(icons.pathFor({ kind: "server", args: ["THE SIX"] }), expected[1])
+})
+
+test("location types and future nicknames have safe built-in artwork", () => {
+  assert.equal(icons.pathFor(null), "")
+  assert.equal(icons.pathFor(catalog[0]), icons.bolt)
+  assert.equal(icons.pathFor(toronto), icons.pin)
+  assert.equal(icons.pathFor(catalog.find(r => r.kind === "region")), icons.flag)
+  assert.equal(icons.pathFor(results(catalog, { profiles: [work] }, profiles, "")[0].row), icons.layers)
+  for (const key of ["New server", "static", "best", "__proto__", "constructor", "<svg/>"]) {
+    assert.equal(icons.pathFor({ kind: "server", args: [key] }), icons.rack)
+  }
+})
+
+test("all named icons resolve to distinct vector paths and cover the fixture catalogue", () => {
+  const paths = Object.values(icons.servers)
+  assert.equal(new Set(paths).size, paths.length)
+  for (const [name, path] of Object.entries(icons.servers)) {
+    assert.match(path, /^M[MLHVQCTAZ0-9. -]+$/, name)
+    assert.equal(icons.pathFor({ kind: "server", args: [name] }), path)
+  }
+  for (const server of catalog.filter(r => r.kind === "server"))
+    assert.notEqual(icons.pathFor(server), icons.rack, server.title)
+})
+
 test("catalog offers a single best location and separates cities, regions and servers", () => {
   assert.deepEqual(catalog.filter(r => r.kind === "best").map(r => r.args), [["best"]])
   assert.deepEqual(catalog.filter(r => r.kind === "city" && r.title === "Toronto"), [toronto])
