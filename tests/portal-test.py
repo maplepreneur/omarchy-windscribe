@@ -21,7 +21,7 @@ class PortalTest(unittest.TestCase):
         self.browser = self.enterContext(patch.object(portal.subprocess, "Popen"))
         self.browser.return_value.wait.return_value = 0
         self.socket = self.enterContext(patch.object(portal.socket, "socket"))
-        self.prefs = {"mode": "Always On", "native": False, "lan": True}
+        self.prefs = {"mode": "Auto", "native": False, "lan": True}
         self.protections = self.enterContext(patch.object(portal, "protections"))
         self.protections.read.side_effect = self.prefs.copy
         self.protections.apply.side_effect = self.apply
@@ -41,6 +41,17 @@ class PortalTest(unittest.TestCase):
 
     def sleep(self, seconds):
         self.clock.return_value += seconds
+
+    def legacy_sign_in(self, mode="Always On"):
+        """Simulate an upgrade while 2.1.1 has already lowered the saved mode."""
+        self.assertEqual(self.prefs["mode"], "Auto")
+        self.on = False
+        self.connection = "Disconnected"
+        rec = {"id": "a" * 32, "phase": "open", "boot": portal._boot(),
+               "network": next(iter(portal._wifi())), "until": portal._now() + 300,
+               "mode": mode, "on": True}
+        portal._store(rec)
+        portal._start_worker(rec["id"])
 
     def run_original_worker(self):
         # The real watcher reads "starting", signals readiness, then waits for
@@ -121,16 +132,17 @@ class PortalTest(unittest.TestCase):
         state = portal.begin()
         self.assertTrue(state["active"])
         self.assertFalse(self.on)
-        self.assertEqual(self.actions, ["ready", "disconnect -n", "Auto", "firewall off"])
+        self.assertEqual(self.actions, ["ready", "disconnect -n", "firewall off"])
         self.assertEqual(self.browser.call_args.args[0], ["omarchy-launch-webapp", portal._LOGIN_PAGE])
         rec = portal._load()
         self.assertFalse(portal._due(rec))  # NetworkManager's global result is already full.
         self.connectivity = "full"
         self.run_original_worker()
-        self.assertEqual(self.actions[-2:], ["firewall on", "Always On"])
+        self.assertEqual(self.actions[-1], "firewall on")
+        self.protections.apply.assert_not_called()
         self.assertTrue(self.on)
         self.assertFalse(portal.inspect())
-        self.assertEqual(self.prefs, {"mode": "Always On", "native": False, "lan": True})
+        self.assertEqual(self.prefs, {"mode": "Auto", "native": False, "lan": True})
         self.socket.return_value.__enter__.return_value.sendto.assert_called_once_with(b"READY=1", "\0fake")
 
     def test_expiry_survives_window_reopen_and_suspend(self):
@@ -153,8 +165,7 @@ class PortalTest(unittest.TestCase):
         self.assertTrue(self.on)
 
     def test_logout_restores_before_the_deadline_and_cleans_units(self):
-        self.prefs["mode"] = "Always On+"
-        portal.begin()
+        self.legacy_sign_in("Always On+")
         token = portal._load()["id"]
         prepare, watch = portal._units(token)
         self.assertIn("Before=windscribe.service", prepare.read_text())
@@ -173,7 +184,7 @@ class PortalTest(unittest.TestCase):
         self.assertFalse(list(watch.parent.rglob("*.service")))
 
     def test_reboot_prepares_saved_policy_before_cli_then_confirms_without_manager(self):
-        portal.begin()
+        self.legacy_sign_in()
         token = portal._load()["id"]
         self.boot.return_value = "new-boot"
         self.run.reset_mock()
@@ -203,7 +214,7 @@ class PortalTest(unittest.TestCase):
         self.assertFalse(portal._load())
 
     def test_missing_cli_at_logout_preserves_policy_and_login_retry(self):
-        portal.begin()
+        self.legacy_sign_in()
         token = portal._load()["id"]
         self.failures.add("windscribe-cli")
         with self.assertRaisesRegex(RuntimeError, "Protection not confirmed"):
@@ -313,14 +324,52 @@ class PortalTest(unittest.TestCase):
         self.assertEqual(self.actions, ["ready", "firewall off", "firewall on"])
         self.assertTrue(self.on)
 
-    def test_always_on_plus_is_restored_exactly(self):
-        self.prefs["mode"] = "Always On+"
-        portal.begin()
-        self.assertEqual(self.prefs["mode"], "Auto")
-        self.assertFalse(self.on)
-        portal.restore()
+    def test_always_on_and_mismatched_live_state_block_before_setup(self):
+        for mode, fw in (("Always On", "Always On"), ("Always On+", "Always On"),
+                         ("Always On+", "On"), ("Always On", "Off"),
+                         ("Auto", "Always On"), ("Manual", "Always On")):
+            with self.subTest(mode=mode, fw=fw), patch.object(portal, "_status", return_value=(fw, False)):
+                self.prefs["mode"] = mode
+                with self.assertRaisesRegex(RuntimeError, "unavailable with Always On"):
+                    portal.begin()
+                self.assertEqual(self.prefs["mode"], mode)
+                self.assertFalse(portal._load())
+                self.assertFalse(self.actions)
+        self.assertFalse(self.browser.called)
+        self.protections.apply.assert_not_called()
+        self.assertFalse((portal._config() / "systemd").exists())
+
+    def test_legacy_sign_in_restores_immediately_on_upgrade(self):
+        self.legacy_sign_in("Always On+")
+        self.assertTrue(portal._due(portal._load()))
+        self.assertEqual(portal.inspect(), {})
         self.assertEqual(self.prefs["mode"], "Always On+")
         self.assertTrue(self.on)
+        self.assertFalse(self.browser.called)
+
+    def test_live_always_on_during_setup_prevents_disconnect(self):
+        with patch.object(portal, "_status", side_effect=[("On", False), ("Always On", False),
+                                                          ("On", False), ("On", False)]):
+            with self.assertRaisesRegex(RuntimeError, "Always On"):
+                portal.begin()
+        self.assertNotIn("disconnect -n", self.actions)
+        self.assertNotIn("firewall off", self.actions)
+        self.protections.apply.assert_not_called()
+        self.assertFalse(self.browser.called)
+
+    def test_always_on_enabled_during_disconnect_is_preserved(self):
+        def enable(argv, **options):
+            result = self.command(argv, **options)
+            if argv == ["windscribe-cli", "disconnect", "-n"]:
+                self.prefs["mode"] = "Always On+"
+            return result
+        self.run.side_effect = enable
+        with self.assertRaisesRegex(RuntimeError, "Always On"):
+            portal.begin()
+        self.assertEqual(self.prefs["mode"], "Always On+")
+        self.assertNotIn("firewall off", self.actions)
+        self.protections.apply.assert_not_called()
+        self.assertFalse(self.browser.called)
 
     def test_worker_alone_restores_on_deadline(self):
         self.connectivity = "unknown"
@@ -437,11 +486,12 @@ class PortalTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 portal._quote(bad)
 
-    def test_partial_change_restores_always_on(self):
+    def test_partial_change_restores_firewall_without_changing_mode(self):
         self.failures.add(("firewall", "off"))
         with self.assertRaises(RuntimeError):
             portal.begin()
-        self.assertEqual(self.prefs["mode"], "Always On")
+        self.assertEqual(self.prefs["mode"], "Auto")
+        self.protections.apply.assert_not_called()
         self.assertTrue(self.on)
         self.assertFalse(self.browser.called)
         self.assertFalse(portal.inspect())
@@ -450,12 +500,13 @@ class PortalTest(unittest.TestCase):
         self.browser.return_value.wait.return_value = 1
         with self.assertRaisesRegex(RuntimeError, "Could not open"):
             portal.begin()
-        self.assertEqual(self.prefs["mode"], "Always On")
+        self.assertEqual(self.prefs["mode"], "Auto")
+        self.protections.apply.assert_not_called()
         self.assertTrue(self.on)
         self.assertFalse(portal.inspect())
 
     def test_engine_unavailable_at_expiry_retries_without_clearing_journal(self):
-        portal.begin()
+        self.legacy_sign_in()
         self.sleep(305)
         self.failures.add("windscribe-cli")
         result = portal.inspect()
@@ -513,7 +564,7 @@ class PortalTest(unittest.TestCase):
         self.sleep(305)
         portal._watch(rec["id"])
         state = portal.inspect()
-        approval = {"id": rec["id"], "before": "Always On", "current": "Manual"}
+        approval = {"id": rec["id"], "before": "Auto", "current": "Manual"}
         self.assertTrue(state["active"] and state["error"])
         self.assertEqual(state["conflict"], approval)
         self.assertEqual(portal.inspect(), state)
@@ -543,7 +594,7 @@ class PortalTest(unittest.TestCase):
         self.assertFalse(portal.inspect()["restoring"])
 
     def test_second_external_mode_edit_needs_fresh_review(self):
-        portal.begin()
+        self.legacy_sign_in()
         self.prefs["mode"] = "Manual"
         approval = portal.restore()["conflict"]
         self.prefs["mode"] = "Auto"

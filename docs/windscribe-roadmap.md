@@ -60,7 +60,7 @@ Keep the existing plugin ID and use [Omarchy’s plugin entry points](https://gi
 4. Start restoration once on the first applicable trigger. Include restored access, Restore now and the five-minute deadline. Also restore on leaving the network, a failed browser launch or a partial change. Reopening the browser cannot reset the deadline.
 5. Count [time spent asleep](https://man.archlinux.org/man/clock_gettime.2.en) and check interrupted recovery on wake and startup. Serialize restoration with the same settings lock. Ignore callbacks for old sign-ins. Keep recovery pending and visible if the engine is unavailable. Verify protection before reconnecting and honour a newer Stop.
 
-**Pass when** login works with auto-reconnect, Always On firewall and both together. Repeat with another network online, missing portal detection, simultaneous triggers, a failed helper, shell restart, suspend, reboot and a missing engine at expiry. Verify the actual network path in an isolated test environment. The timeout starts recovery. It cannot guarantee the engine will respond.
+**Pass when** sign-in works with Auto and Manual, including with automatic retries enabled. Always On and Always On+ must block sign-in without changing settings, disconnecting or pausing retries. Repeat with another network online, missing portal detection, simultaneous triggers, a failed helper, shell restart, suspend, reboot and a missing engine at expiry. Verify the actual network path in an isolated test environment. The timeout starts recovery. It cannot guarantee the engine will respond.
 
 ## 4. Open the manager and find a location
 
