@@ -42,14 +42,16 @@ When changing routes the manager requests the firewall, checks Always On mode be
 
 ## Temporary Wi-Fi access
 
+**Wi-Fi sign-in never changes the saved firewall mode.** It requires Auto or Manual and a confirmed live firewall state. If the saved mode or live status indicates Always On or Always On+, sign-in is unavailable. The manager checks before pausing retries. The helper checks again before disconnecting and before turning off the firewall. The offline Protection controls remain a separate, explicit way to change the saved mode.
+
 **The exception applies to the device.** With a disconnected tunnel and the firewall off, any app may send traffic outside the VPN. Pause sensitive activity before granting access. A network hint never authorizes lowering protection.
 
 After confirmation, the manager saves recovery state and registers two temporary systemd user services. It checks both login targets and waits for the watcher to read the matching journal before disconnecting or lowering the firewall. If setup fails, sign-in stops with the original protection intact. It opens `http://ping.omacom.io/nm-check.txt` in the browser to trigger the portal redirect. Confirm that the login page belongs to the expected network before sharing information.
 
-The watcher checks the original Wi-Fi connection. Recovery starts on full connectivity there, leaving the network, manual restoration or the five-minute deadline. Sleep counts toward this deadline. On logout or orderly shutdown, the watcher’s stop hook restores the saved policy before asking Windscribe to confirm the live firewall. It runs before the Windscribe user service stops.
+The watcher checks the original Wi-Fi connection. Recovery starts on full connectivity there, leaving the network, manual restoration or the five-minute deadline. Sleep counts toward this deadline. On logout or orderly shutdown, the watcher’s stop hook requests recovery before the Windscribe user service stops.
 
-If recovery is interrupted, the next user session runs a preparation step before `windscribe.service` starts. It can restore the saved Always On or Always On+ mode without the CLI or internet. The watcher then retries live confirmation independently of Omarchy. External mode changes may require review. Once recovery is confirmed, the plugin removes the temporary services, links and journal.
+If recovery is interrupted, the next user session runs a preparation step before `windscribe.service` starts. The watcher then retries live confirmation independently of Omarchy. External mode changes may require review. Once recovery is confirmed, the plugin removes the temporary services, links and journal.
 
-**A sudden power loss can leave a gap before login.** Switching to Auto during sign-in temporarily removes Windscribe’s boot protection. User services cannot run before the user manager starts. This plugin does not install a system-wide firewall or change system boot order.
+**Upgrades from 2.1.1 and earlier** can encounter a pending sign-in that already switched Always On or Always On+ to Auto. Recovery starts immediately for these records and can restore the original saved mode offline. User services cannot protect traffic before the user manager starts. New sign-ins never make that switch. The plugin does not install a system-wide firewall or change system boot order.
 
 If restoration fails, use **Restore now**, check the local Windscribe service and confirm the firewall and connection status. Keep the plugin installed and preserve the recovery files until the manager confirms restoration. Do not assume that closing the window, logging out or waiting five minutes has restored the firewall.

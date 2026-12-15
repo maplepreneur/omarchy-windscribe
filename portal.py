@@ -28,7 +28,8 @@ _SECONDS = 300
 _LOGIN_PAGE = "http://ping.omacom.io/nm-check.txt"
 _FAILURE = "Protection not confirmed. Retry restoring Wi-Fi protection."
 _ALWAYS = ("Always On", "Always On+")
-_MODES = (*_ALWAYS, "Auto", "Manual")
+_SIGN_IN_MODES = ("Auto", "Manual")
+_MODES = (*_ALWAYS, *_SIGN_IN_MODES)  # Older journals can still need Always On restored.
 # The user manager can outlive logout, for example with another session open.
 _TARGETS = ("default.target", "graphical-session.target")
 
@@ -299,7 +300,8 @@ def _browser():
 
 
 def _remaining(rec):
-    if rec["boot"] != _boot():
+    # An upgrade must end an older Always On exception immediately.
+    if rec["mode"] in _ALWAYS or rec["boot"] != _boot():
         return 0
     seconds = math.ceil(rec["until"] - _now())
     return seconds if 0 < seconds <= _SECONDS else 0
@@ -310,23 +312,30 @@ def _view(rec):
             "error": rec.get("error", ""), "restoring": rec["phase"] == "restoring"}
 
 
+def check_mode(mode, firewall):
+    """A user-session recovery service cannot protect the next boot before login."""
+    if mode in _ALWAYS or firewall in _ALWAYS:
+        raise RuntimeError("Wi-Fi sign-in is unavailable with Always On. Review Protection.")
+    if mode not in _SIGN_IN_MODES or firewall not in ("On", "Off"):
+        raise RuntimeError("Check the Windscribe firewall mode before starting Wi-Fi sign-in.")
+
+
 def _release(rec):
+    if rec["network"] not in _wifi():
+        raise RuntimeError("Wi-Fi changed while preparing sign-in.")
+    fw, down = _status()
     prefs = protections.read()
-    if (not _remaining(rec) or rec["network"] not in _wifi()
-            or prefs.get("native") is not False or prefs.get("mode") != rec["mode"]):
+    check_mode(prefs.get("mode"), fw)
+    if (not _remaining(rec) or prefs.get("native") is not False or prefs.get("mode") != rec["mode"]):
         raise RuntimeError("Wi-Fi or firewall settings changed while preparing sign-in.")
-    _, down = _status()
     if not down:
         _cli("disconnect", "-n")
-        _confirm(lambda fw, down: down)
-    if rec["mode"] in _ALWAYS:
-        protections.apply({"mode": "Auto"}, expected={"mode": rec["mode"], "native": False})
-    fw, _ = _confirm(lambda fw, down: down and fw != "Always On")
+        fw, _ = _confirm(lambda fw, down: down)
     # Disconnecting can take long enough for another client to change policy.
     # Never turn off a firewall enabled since the user approved sign-in.
     prefs = protections.read()
-    expected = "Auto" if rec["mode"] in _ALWAYS else rec["mode"]
-    if (prefs.get("mode") != expected or prefs.get("native") is not False
+    check_mode(prefs.get("mode"), fw)
+    if (not _remaining(rec) or prefs.get("mode") != rec["mode"] or prefs.get("native") is not False
             or (fw == "On" and not rec["on"])):
         raise RuntimeError("Firewall settings changed while preparing sign-in.")
     if fw != "Off":
@@ -343,12 +352,11 @@ def begin():
     if len(networks) != 1:
         raise RuntimeError("Connect to one Wi-Fi network before starting sign-in.")
     prefs = protections.read()
-    if prefs.get("native") is not False:
-        raise RuntimeError("Turn off Windscribe Auto-connect before starting Wi-Fi sign-in.")
     mode = prefs.get("mode")
     fw, _ = _status()
-    if mode not in _MODES or ((fw == "Always On") != (mode in _ALWAYS)):
-        raise RuntimeError("Check the Windscribe firewall mode before starting Wi-Fi sign-in.")
+    check_mode(mode, fw)
+    if prefs.get("native") is not False:
+        raise RuntimeError("Turn off Windscribe Auto-connect before starting Wi-Fi sign-in.")
 
     rec = {"id": secrets.token_hex(16), "phase": "starting", "boot": _boot(),
            "network": next(iter(networks)), "until": _now() + _SECONDS,
@@ -377,6 +385,7 @@ def begin():
 def _restore_policy(rec):
     """Safe before windscribe.service starts. Do not invoke the CLI here."""
     mode = protections.read().get("mode")
+    # Only versions through 2.1.1 could have changed Always On to Auto.
     if rec["mode"] in _ALWAYS and mode == "Auto" and not rec.get("review"):
         protections.apply({"mode": rec["mode"]}, expected={"mode": "Auto"})
         return rec["mode"]

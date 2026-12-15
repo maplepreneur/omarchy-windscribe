@@ -18,7 +18,12 @@ FocusScope {
   property Item previousFocus
   property Item previousHelpFocus
   property bool helpOpen: false
-  readonly property var dialog: vpn.prompt || question
+  readonly property bool wifiAlwaysOn: String(vpn.actual.mode).startsWith("Always On") ||
+                                      vpn.firewallLabel === "Always On"
+  readonly property bool wifiAvailable: !wifiAlwaysOn && ["Auto","Manual"].includes(vpn.actual.mode) &&
+                                        ["On","Off"].includes(vpn.firewallLabel)
+  readonly property var dialog: vpn.prompt || (question?.request?.action === "wifi" && !wifiAvailable ?
+                                              wifiUnavailableDialog() : question)
   readonly property bool navigationEnabled: !dialog && !helpOpen && !isEditor
   readonly property bool stopping: vpn.working || vpn.connected || vpn.retryWaiting || !!vpn.data.routing
   readonly property bool isEditor: page === "profile" || page === "rules"
@@ -74,6 +79,10 @@ FocusScope {
     return "Check the manual firewall before using the internet."
   }
   function wifiLogin() {
+    if (!wifiAvailable) {
+      question = wifiUnavailableDialog()
+      return
+    }
     if (vpn.actual.native === true) {
       vpn.change("native",false)
       return
@@ -81,8 +90,18 @@ FocusScope {
     question = {title:"Sign in to Wi-Fi?", button:"Start sign-in",
       reason:"This turns off the firewall and pauses retries. Other apps can use Wi-Fi outside the VPN.\n\n" +
         "Recovery starts when Wi-Fi goes online, you leave the network, you log out, or five minutes pass. Choose Restore now to end it sooner.\n\n" +
-        "If the computer loses power, traffic before your next login may be unprotected.",
+        "Sign-in leaves your saved firewall mode unchanged.",
       request:{action:"wifi",approved:true}}
+  }
+  function wifiUnavailableDialog() {
+    return {
+      title:wifiAlwaysOn ? "Always On blocks Wi-Fi sign-in" : "Check firewall status",
+      button:"Open Protection", protection:true,
+      reason:wifiAlwaysOn ?
+        "Pausing Always On could leave you unprotected after a restart. Your settings are unchanged.\n\n" +
+        "You can review Firewall mode offline in Protection. If you change it, the new mode stays in effect until you change it back." :
+        "Windscribe hasn’t confirmed the firewall mode. Refresh the status in Protection before starting Wi-Fi sign-in."
+    }
   }
   function restoreWifi() {
     const change = vpn.wifi.conflict
@@ -103,7 +122,12 @@ FocusScope {
       if (previousFocus && previousFocus.visible) previousFocus.forceActiveFocus()
       return
     }
-    const action = req || question.request
+    if (dialog.protection) {
+      dismiss()
+      navigate("protection")
+      return
+    }
+    const action = req || dialog.request
     dismiss()
     vpn.send(action)
   }

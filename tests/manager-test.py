@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import manager
+import portal
 
 STATIC = {"title": "Toronto", "args": ["static", "203.0.113.24"]}
 CITY = {"title": "Toronto", "args": ["Toronto"]}
@@ -48,6 +49,7 @@ class ManagerTest(unittest.TestCase):
         self.enterContext(patch.object(manager.protections, "apply", side_effect=self.apply))
         self.enterContext(patch.object(manager.protections, "missing_apps", return_value=[]))
         self.portal = self.enterContext(patch.object(manager, "portal"))
+        self.portal.check_mode.side_effect = portal.check_mode
         self.portal.detected.return_value = False
         self.portal.inspect.return_value = {}
         self.portal.begin.side_effect = self.sign_in
@@ -703,6 +705,27 @@ class ManagerTest(unittest.TestCase):
         self.assertIn("error", self.request("wifi"))
         self.portal.begin.assert_not_called()
         self.assertFalse(self.commands or self.writes)
+
+    def test_approved_wifi_cannot_pause_or_override_an_always_on_profile(self):
+        self.work(mode="Always On")
+        self.arrive()
+        before = self.state.read_bytes(), deepcopy(self.commands), deepcopy(self.writes)
+        result = self.request("wifi", approved=True)
+        self.assertEqual(result["prefs"]["mode"], "Auto")
+        self.assertEqual(result["actual"]["mode"], "Always On")
+        self.assertIn("unavailable with Always On", result["error"])
+        self.assertEqual((self.state.read_bytes(), self.commands, self.writes), before)
+        self.portal.begin.assert_not_called()
+
+    def test_wifi_requires_confirmed_mode_and_live_state_even_after_approval(self):
+        for mode, firewall in (("Always On+", "On"), ("Manual", "Always On"),
+                               (None, "Off"), ("Auto", None)):
+            with self.subTest(mode=mode, firewall=firewall):
+                self.settings["mode"] = mode
+                with patch.object(manager, "status", return_value={"firewall": firewall}):
+                    self.assertIn("error", self.request("wifi", approved=True))
+        self.assertFalse(self.commands or self.writes)
+        self.portal.begin.assert_not_called()
 
     def test_failed_signin_setup_preserves_pending_request(self):
         self.work()

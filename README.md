@@ -117,13 +117,17 @@ Windscribe’s own Auto-connect can choose a location independently. Profile aut
 
 If a hotel or airport needs a login page before the VPN can connect, join its Wi-Fi and choose **Wi-Fi sign-in**. You can start this manually even when the portal was not detected.
 
+**Always On and Always On+ block temporary sign-in.** The plugin keeps your boot protection intact. Choose **Open Protection** to review the firewall mode offline. If you deliberately change modes, that change persists across restarts. Sign-in will leave the new mode in place. Switch back yourself when you are ready.
+
+With **Auto** or **Manual** mode selected, follow these steps.
+
 1. If asked, disable Windscribe’s own Auto-connect and choose **Wi-Fi sign-in** again. Sign-in needs one active Wi-Fi connection, NetworkManager, a working local Windscribe service, a systemd user session and Omarchy’s web app launcher.
 2. Review the warning and confirm this sign-in. **Other apps can use the network outside the VPN while the firewall is off.** The W shows a warning during the exception.
 3. Sign in through the browser. Recovery starts when Wi-Fi gets internet access, you leave the network, you log out, or five minutes pass. Choose **Restore now** to finish sooner. The previous connection can resume after recovery unless you deliberately paused it.
 
 Use **Don’t resume** to stay disconnected after sign-in. If the manager cannot identify a connection started elsewhere, it asks you to choose a destination. If NetworkManager has connectivity checks disabled, use **Restore now** as soon as you finish signing in.
 
-**You can log out or restart without opening the manager first.** Before turning off the firewall, the plugin registers recovery with systemd. If shutdown interrupts recovery, systemd tries again at login, even if the W is closed. After sudden power loss, network traffic before login may be unprotected. If protection remains unconfirmed, choose **Restore now** and check the firewall before using sensitive apps. See [recovery details](SECURITY.md#temporary-wi-fi-access).
+Before turning off the firewall, the plugin registers recovery with systemd. If shutdown interrupts recovery, systemd tries again at login, even if the W is closed. Auto and Manual do not provide Always On’s boot protection. If protection remains unconfirmed, choose **Restore now** and check the firewall before using sensitive apps. See [recovery details](SECURITY.md#temporary-wi-fi-access).
 
 ## Split tunneling
 
