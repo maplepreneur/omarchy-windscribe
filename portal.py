@@ -2,7 +2,7 @@
 """Temporary Wi-Fi sign-in, with recovery independent of the Omarchy shell.
 
 The manager holds the shared CLI lock across begin(), inspect() and restore().
-The detached worker uses the same lock to restore, never to poll the network.
+The user services use the same lock to restore, never to poll the network.
 Only the manager can initiate an exception or reconnect the VPN. A surviving
 journal is always a request to restore, never a request to lower protection.
 """
@@ -29,6 +29,8 @@ _LOGIN_PAGE = "http://ping.omacom.io/nm-check.txt"
 _FAILURE = "Protection not confirmed. Retry restoring Wi-Fi protection."
 _ALWAYS = ("Always On", "Always On+")
 _MODES = (*_ALWAYS, "Auto", "Manual")
+# The user manager can outlive logout, for example with another session open.
+_TARGETS = ("default.target", "graphical-session.target")
 
 
 def _directory():
@@ -64,6 +66,10 @@ def _store(record):
                 os.replace(tmp.name, journal)
             finally:
                 Path(tmp.name).unlink(missing_ok=True)
+    _sync(directory)
+
+
+def _sync(directory):
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(fd)
@@ -156,19 +162,125 @@ def _confirm(test):
     raise RuntimeError("Windscribe has not confirmed the requested change.")
 
 
+def _config():
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+
+
+def _quote(value, prefix=""):
+    # systemd.syntax quoting, not shell quoting. Exec lines also use the ':'
+    # prefix to turn off $ expansion. Never let a path add a unit directive.
+    value = str(value)
+    if not value.startswith("/") or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise RuntimeError("Wi-Fi recovery requires absolute paths.")
+    return '"' + prefix + value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
+
+
+def _units(token):
+    directory = _config() / "systemd/user"
+    base = "omarchy-windscribe-portal-" + token
+    return directory / (base + "-prepare.service"), directory / (base + ".service")
+
+
+def _unit_text(token):
+    prepare, _ = _units(token)
+    command = f':{_quote(sys.executable)} -B {_quote(Path(__file__).resolve())}'
+    # The next login has its own runtime directory. Never persist the old one.
+    env = (f'Environment={_quote(_config(), "XDG_CONFIG_HOME=")}\n'
+           f'Environment={_quote(_directory().parent, "XDG_STATE_HOME=")}')
+    # One unit cannot both start before Windscribe and stop before it.
+    # Only the second unit may invoke the CLI, which can start Windscribe.
+    return (f"""[Unit]
+Description=Restore Windscribe policy before startup
+Before=windscribe.service
+
+[Service]
+Type=oneshot
+{env}
+ExecStart={command} --prepare {token}
+""", f"""[Unit]
+Description=Restore Windscribe protection after Wi-Fi sign-in
+After={prepare.name} windscribe.service
+PartOf=graphical-session.target windscribe.service
+
+[Service]
+Type=notify
+{env}
+ExecStart={command} --watch {token}
+ExecStopPost={command} --stop {token}
+TimeoutStartSec=6
+TimeoutStopSec=20
+Restart=on-failure
+RestartSec=5
+""")
+
+
+def _systemctl(*args, timeout=5):
+    return _run(["systemctl", "--user", *args], "Could not arm Wi-Fi recovery.", timeout)
+
+
+def _disarm(units):
+    # Never stop the current worker synchronously under the manager lock.
+    # The token check makes a delayed stop hook or stale unit harmless.
+    changed = False
+    for unit in units:
+        for target in _TARGETS:
+            link = unit.parent / (target + ".wants") / unit.name
+            if link.is_symlink() and os.readlink(link) == "../" + unit.name:
+                link.unlink()
+                _sync(link.parent)
+                changed = True
+        if unit.exists():
+            unit.unlink()
+            _sync(unit.parent)
+            changed = True
+    if changed:
+        try:
+            _systemctl("daemon-reload")
+        except RuntimeError:
+            # The user manager may already be shutting down.
+            pass
+
+
 def _start_worker(token):
-    # Type=notify makes systemd-run wait for the worker itself to confirm that
-    # it read our journal. The worker sends READY before attempting our lock.
-    argv = ["systemd-run", "--user", "--collect", "--quiet",
-            "--unit=omarchy-windscribe-portal-" + token,
-            "--property=Type=notify", "--property=TimeoutStartSec=6",
-            "--property=Restart=on-failure", "--property=RestartSec=3",
-            "--expand-environment=no"]
-    for name in ("XDG_STATE_HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME"):
-        if os.environ.get(name):
-            argv.append("--setenv=" + name)
-    argv.extend([sys.executable, "-B", str(Path(__file__).resolve()), "--watch", token])
-    _run(argv, "Could not start automatic firewall recovery. Protection was left intact.", 8)
+    prepare, watch = _units(token)
+    directory = watch.parent
+    definitions = _unit_text(token)
+    directory.mkdir(parents=True, exist_ok=True)
+    created = []
+    try:
+        for unit, content in zip((prepare, watch), definitions):
+            with unit.open("x", encoding="utf-8") as out:
+                created.append(unit)
+                out.write(content)
+                out.flush()
+                os.fsync(out.fileno())
+        _enable_worker(prepare, watch)
+    except (RuntimeError, OSError, ValueError):
+        _disarm(created)
+        raise
+
+
+def _enable_worker(prepare, watch):
+    directory = watch.parent
+    for target in _TARGETS:
+        wants = directory / (target + ".wants")
+        wants.mkdir(exist_ok=True)
+        for unit in (prepare, watch):
+            (wants / unit.name).symlink_to("../" + unit.name)
+        _sync(wants)
+    for folder in (directory, directory.parent, _config()):
+        _sync(folder)
+    _systemctl("daemon-reload")
+    for target in _TARGETS:
+        enabled = _systemctl("show", target, "--property=Wants", "--value").split()
+        if not {prepare.name, watch.name}.issubset(enabled):
+            raise RuntimeError("Wi-Fi recovery is unavailable at login.")
+    # Start only the watcher now. At the next user startup both units run.
+    # Type=notify blocks until it has read our journal, before taking the lock.
+    _systemctl("start", watch.name, timeout=8)
+    # is-active succeeds if *any* supplied unit is active. Check both separately.
+    _systemctl("is-active", "--quiet", watch.name)
+    _systemctl("is-active", "--quiet", "graphical-session.target")
 
 
 def _browser():
@@ -244,7 +356,7 @@ def begin():
     try:
         _store(rec)
         _start_worker(rec["id"])
-    except (RuntimeError, OSError) as e:
+    except (RuntimeError, OSError, ValueError) as e:
         # Nothing has been changed. Never open an exception without a worker.
         if (_directory() / "portal.json").exists():
             _store(None)
@@ -262,6 +374,15 @@ def begin():
         raise
 
 
+def _restore_policy(rec):
+    """Safe before windscribe.service starts. Do not invoke the CLI here."""
+    mode = protections.read().get("mode")
+    if rec["mode"] in _ALWAYS and mode == "Auto" and not rec.get("review"):
+        protections.apply({"mode": rec["mode"]}, expected={"mode": "Auto"})
+        return rec["mode"]
+    return mode
+
+
 def _restore_settings(rec):
     # Always ask the CLI to enable a previously enabled firewall. The text
     # "Always On" by itself reflects the mode, not a live packet filter check.
@@ -272,11 +393,7 @@ def _restore_settings(rec):
             _confirm(lambda fw, down: fw in ("On", "Always On"))
         except RuntimeError:
             failed = True
-    mode = protections.read().get("mode")
-    if rec["mode"] in _ALWAYS and mode == "Auto" and not rec.get("review"):
-        # Preserve the startup policy even if the engine has stopped.
-        protections.apply({"mode": rec["mode"]}, expected={"mode": "Auto"})
-        mode = rec["mode"]
+    mode = _restore_policy(rec)
     if failed or mode not in _MODES:
         raise RuntimeError(_FAILURE)
     if mode in _ALWAYS:
@@ -300,6 +417,16 @@ def _review(rec):
             "conflict": {"id": rec["id"], "before": rec["mode"], "current": mode}}
 
 
+def _mark_restoring(rec):
+    if rec["phase"] != "restoring":
+        rec["phase"] = "restoring"
+        try:
+            _store(rec)
+        except OSError:
+            # Even a full disk must not prevent re-enabling the firewall.
+            pass
+
+
 def restore(*, keep=None):
     """Idempotent manual or automatic recovery. Never disable protection here."""
     rec = _load()
@@ -308,13 +435,7 @@ def restore(*, keep=None):
         raise RuntimeError("Wi-Fi recovery changed. Review the current settings.")
     if rec is None:
         return {}
-    if rec["phase"] != "restoring":
-        rec["phase"] = "restoring"
-        try:
-            _store(rec)
-        except OSError:
-            # Even a full disk must not prevent re-enabling the firewall.
-            pass
+    _mark_restoring(rec)
     try:
         changed = _restore_settings(rec)
         if changed:
@@ -324,6 +445,7 @@ def restore(*, keep=None):
             if keep != review["conflict"]:
                 _store(rec)
                 return review
+        _disarm(_units(rec["id"]))
         _store(None)
     except (OSError, RuntimeError, ValueError) as e:
         if not rec.get("error"):
@@ -381,21 +503,44 @@ def _due(rec):
         return not _remaining(rec)
 
 
+def _session(token, *, stopping):
+    """Recover on logout or user startup, even within the original five minutes."""
+    with _lock_path().open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rec = _load()
+        if not rec or rec["id"] != token:
+            return
+        _mark_restoring(rec)
+        # Write the policy first. During shutdown systemd can kill us while
+        # waiting on the CLI. The next login must still get the original mode.
+        if not stopping:
+            _restore_policy(rec)
+            return
+        if rec.get("review") and not rec.get("error"):
+            return
+        try:
+            _restore_policy(rec)
+        except (OSError, RuntimeError, ValueError):
+            pass  # Still try to turn the live firewall on.
+        restore()
+
+
 def _watch(token):
     rec = _load()
     if not rec or rec["id"] != token:
         return
+    # The original worker must see "starting" before notifying begin(). A
+    # replacement must restore immediately, even on the same boot or if the
+    # login preparer couldn't persist "restoring" (e.g. the disk filled).
+    restarted = rec["phase"] != "starting"
     address = os.environ["NOTIFY_SOCKET"]
     if address.startswith("@"):
         address = "\0" + address[1:]
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
         sock.sendto(b"READY=1", address)
 
-    while True:
-        rec = _load()
-        if not rec or rec["id"] != token:
-            return
-        if _due(rec):
+    while rec and rec["id"] == token:
+        if restarted or _due(rec):
             with _lock_path().open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 current = _load()
@@ -404,6 +549,7 @@ def _watch(token):
                 # If startup just completed while waiting for the lock, start
                 # watching. If the initiator died during setup, restore now.
                 if rec["phase"] == "starting" and current["phase"] == "open":
+                    rec = current
                     continue
                 try:
                     restore()
@@ -413,9 +559,14 @@ def _watch(token):
             time.sleep(5)
         else:
             time.sleep(min(2, _remaining(rec)))
+        rec = _load()
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] != "--watch" or not re.fullmatch("[0-9a-f]{32}", sys.argv[2]):
+    if (len(sys.argv) != 3 or sys.argv[1] not in ("--watch", "--prepare", "--stop")
+            or not re.fullmatch("[0-9a-f]{32}", sys.argv[2])):
         sys.exit(2)
-    _watch(sys.argv[2])
+    if sys.argv[1] == "--watch":
+        _watch(sys.argv[2])
+    else:
+        _session(sys.argv[2], stopping=sys.argv[1] == "--stop")

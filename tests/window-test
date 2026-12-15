@@ -45,7 +45,7 @@ case "$*" in
   *) echo "$*" >> "$XDG_RUNTIME_DIR/unexpected"; exit 1 ;;
 esac
 EOF
-for name in nmcli notify-send hyprctl omarchy-launch-webapp systemd-run omarchy-launch-floating-terminal-with-presentation; do
+for name in nmcli notify-send hyprctl omarchy-launch-webapp systemctl omarchy-launch-floating-terminal-with-presentation; do
   ln -s /usr/bin/false "$base/bin/$name"
 done
 chmod +x "$base/bin/windscribe-cli"
