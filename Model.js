@@ -513,3 +513,156 @@ function parseIniStringList(raw) {
   list.push(cur)
   return list
 }
+
+// Rows carry display labels and the exact CLI selector separately. Duplicate
+// names across regions cannot safely be resolved by a name-only CLI.
+function destinations(raw, statics) {
+  var rows = [{kind: "best", title: "Best location", subtitle: "Fastest available server", args: ["best"]}]
+  var groups = Object.create(null)
+  var distinct = Object.create(null)
+  function add(kind, title, subtitle, name, loc, city) {
+    var key = name.toLowerCase()
+    var existing = groups[key]
+    var id = JSON.stringify([kind,loc.region,title])
+    var row = distinct[id]
+    if (row) {
+      // A city or region remains usable if at least one server is usable.
+      row.disabled = row.disabled && (loc.disabled || loc.pro)
+      row.pro = row.pro && loc.pro
+      return row
+    }
+    row = {kind: kind, title: title, subtitle: subtitle, args: [name], region: loc.region,
+           disabled: loc.disabled || loc.pro, pro: loc.pro}
+    if (city) {
+      row.city = loc.city
+      city.serverCount = (city.serverCount || 0) + 1
+      // The CLI resolves country codes and command/protocol names before
+      // server nicknames. Such a selector could silently choose elsewhere.
+      if (/^(?:[a-z]{2}|best|static|fav|wireguard|ikev2|udp|tcp|stealth|wstunnel)$/i.test(name))
+        row.ambiguous = true
+    }
+    if (existing) {
+      existing.ambiguous = row.ambiguous = true
+    }
+    distinct[id] = row
+    groups[key] = row
+    rows.push(row)
+    return row
+  }
+  for (var s of statics)
+    rows.push({kind: "static", title: s.city, subtitle: "Static IP · " + s.ip, args: ["static",s.ip]})
+  for (var loc of parseLocations(raw)) {
+    if (loc.region === "Best Location") continue
+    if (loc.region !== loc.city)
+      add("region", loc.region, "Region · Fastest server", loc.region, loc)
+    var city = add("city", loc.city, loc.region + " · Any server", loc.city, loc)
+    if (loc.nickname && loc.nickname !== loc.city)
+      add("server", loc.city + " · " + loc.nickname, loc.region + (loc.tenGbps ? " · 10 Gbps" : ""),
+          loc.nickname, loc, city)
+  }
+  return rows
+}
+
+function fold(text) {
+  var value = String(text || "").toLowerCase()
+  return value.normalize ? value.normalize("NFD").replace(/[\u0300-\u036f]/g, "") : value
+}
+
+// Search aliases never become CLI selectors, saved names or identities.
+function locationSearchText(text) {
+  return fold(text).replace(/\bthe 6\b/g, "the 6 six")
+}
+
+// A CLI argument alone is not a persistent identity. The same selector may
+// reappear in another region, or denote a server instead of the saved city.
+function destinationKey(row) {
+  return row ? JSON.stringify([row.kind || "", row.region || "", row.args, row.kind === "server" ? row.title : ""]) : ""
+}
+
+function destinationIndex(places) {
+  var index = Object.create(null)
+  for (var place of places) {
+    var key = JSON.stringify(place.args).toLowerCase()
+    // A nickname cannot replace the CLI's built-in Best location command.
+    if (!index[key] || index[key].kind !== "best") index[key] = place
+  }
+  return index
+}
+
+function resolveDestination(index, saved) {
+  if (saved.kind === "unresolved") return {row:saved, reason:"Choose a location", conflict:true}
+  var args = JSON.stringify(saved.args)
+  var match = index[args.toLowerCase()]
+  if (!match) return {row:saved, reason:"Unavailable"}
+  // destinations() marks *every* candidate for a shared name as ambiguous.
+  // Never borrow a different candidate's labels, even for an old profile.
+  if (match.ambiguous) return {row:saved, reason:"Ambiguous name", conflict:true}
+  if ((saved.kind && saved.kind !== match.kind) || (saved.region && saved.region !== match.region)
+      || (saved.kind === "server" && saved.title !== match.title)
+      || args !== JSON.stringify(match.args))
+    return {row:saved, reason:"Location changed", conflict:true}
+  if (match.pro) return {row:match, reason:"Pro required", conflict:true}
+  return {row:match, reason:match.disabled ? "Unavailable" : ""}
+}
+
+// Capture a unique match's identity for legacy profiles too. When offline
+// or ambiguous, editing another field must preserve the old selector.
+function savedDestination(index, item) {
+  if (!item) return null
+  var row = resolveDestination(index, item).row
+  return {args:row.args.slice(), title:row.title || row.args.join(" "), subtitle:row.subtitle || "",
+          kind:row.kind || "", region:row.region || ""}
+}
+
+function results(places, data, filter, query, city) {
+  var all = [], index = destinationIndex(places), used = Object.create(null)
+  var stars = (data.stars || []).map(function(r) { return destinationKey(resolveDestination(index, r).row) })
+  var words = fold(query).trim().split(/\s+/)
+  function push(item, group) {
+    var primary = resolveDestination(index, item)
+    var key = destinationKey(primary.row)
+    var id = item.id ? "profile:" + item.id : key
+    if (used[id]) return
+    used[id] = true
+    var row = primary.row, reason = primary.reason
+    var backup = item.id && item.backup ? resolveDestination(index, item.backup) : null
+    if (item.id) {
+      var subtitle = item.title
+      if (backup) {
+        // A missing server can trigger the user's chosen fallback. A reused
+        // or ambiguous selector could connect elsewhere, so block it.
+        if (backup.conflict) reason = "Backup · " + backup.reason
+        else if (primary.reason && !primary.conflict && !backup.reason) {
+          subtitle += " (unavailable)"
+          reason = ""
+        }
+        subtitle += " · Backup " + item.backup.title + (backup.reason && !backup.conflict ? " (unavailable)" : "")
+      }
+      row = {title:item.name, subtitle:subtitle, kind:"profile", profile:item, args:item.args}
+    }
+    var text = locationSearchText([row.title, row.subtitle, row.args.join(" "), item.subtitle, item.region, row.kind,
+                     backup ? item.backup.args.join(" ") + " " + (item.backup.region || "") : ""].join(" "))
+    for (var word of words) if (text.indexOf(word) === -1) return
+    all.push({title:row.title, subtitle:row.subtitle, kind:row.kind, args:row.args, profile:row.profile,
+              starred:!item.id && stars.indexOf(key) >= 0, group:group, reason:reason, row:row})
+  }
+  // Only browse the named servers in this exact city. A favourite keeps its
+  // star in this list without moving the user's current keyboard selection.
+  if (city) {
+    for (var server of places)
+      if (server.kind === "server" && server.region === city.region && server.city === city.title)
+        push(server, "Servers")
+    return all
+  }
+  if (filter === 0 || filter === 3)
+    for (var p of data.profiles || []) push(p, "Profiles")
+  if (filter === 0 || filter === 1)
+    for (var star of data.stars || []) push(star, "Favourites")
+  if (filter === 0 || filter === 2)
+    for (var s of places) if (s.kind === "static") push(s, "Static IPs")
+  if (filter === 0) {
+    for (var recent of data.recents || []) push(recent, "Recent")
+    for (var r of places) push(r, "Locations")
+  }
+  return all
+}

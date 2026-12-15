@@ -1,22 +1,15 @@
 #!/usr/bin/env python3
 """List installed apps as split-tunneling candidates, for the panel's picker.
 
-Windscribe matches split-tunnelled processes by executable path, with a
-prefix test that also covers a matched process's children. So the panel
-needs a real path on disk for every app it offers, not a desktop-entry
-name, and it must never offer a path that would sweep in far more than
-the app asked for.
+Windscribe can also match a selected process's children. Each desktop
+entry's Exec line is reduced to an executable or a Flatpak application ID
+to avoid selecting a launcher shared by many apps. Windscribe 2.25.8
+accepts both kinds of identifier on Linux.
 
-Desktop entries are the only list of "apps a person recognises" the system
-keeps, so they are the source here. Each entry's Exec line is reduced to its
-program, resolved against PATH, and kept only if it is a file we can execute.
+The picker drops ambiguous entries:
 
-Two kinds of entry are deliberately dropped:
-
-  * Flatpak and Snap launchers. Their Exec is the sandbox runner, so the path
-    on disk is /usr/bin/flatpak, shared by every Flatpak app. Excluding one
-    would silently exclude all of them. Matching a sandboxed app needs its
-    real binary, which the entry does not name.
+  * Sandbox launchers with no identifiable application. Excluding
+    /usr/bin/flatpak, for example, would catch every Flatpak app.
   * Anything that resolves to a shell, since a prefix match on /usr/bin/bash
     would catch most of the session, and anything that runs as another user,
     for the same reason.
@@ -26,10 +19,11 @@ Two kinds of entry are deliberately dropped:
     opens a socket. Offering them would promise an exclusion that never fires.
 
 Usage: apps.py            every candidate app, JSON, sorted by name
-Prints [{"value": <path>, "label": <name>, "description": <path>}, ...].
+Prints [{"value": <path or id>, "label": <name>, "description": <detail>}, ...].
 """
 import json
 import os
+import re
 import shlex
 import stat
 import sys
@@ -44,6 +38,13 @@ SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "env",
           "gtk-launch", "xdg-open"}
 DISPATCHERS = {"hyprctl", "uwsm", "xdg-terminal-exec", "dbus-launch"}
 DISPATCHER_PREFIXES = ("omarchy-launch-", "omarchy-webapp-handler-")
+FLATPAK_ID = re.compile(r"(?:[A-Za-z_][A-Za-z_0-9]*\.){2,}[A-Za-z_][A-Za-z_0-9-]*")
+
+
+def shared_launcher(program):
+    base = os.path.basename(program)
+    return (base in SANDBOX_RUNNERS or base in SHELLS or base in DISPATCHERS
+            or base.startswith(DISPATCHER_PREFIXES))
 
 
 def data_dirs():
@@ -53,7 +54,9 @@ def data_dirs():
     dirs = [data_home]
     raw = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
     dirs.extend(d for d in raw.split(":") if d)
-    return [os.path.join(d, "applications") for d in dirs]
+    dirs += [os.path.join(data_home, "flatpak", "exports", "share"),
+             "/var/lib/flatpak/exports/share"]
+    return [os.path.join(d, "applications") for d in dict.fromkeys(dirs)]
 
 
 def parse_entry(path):
@@ -93,7 +96,7 @@ def parse_entry(path):
 
 
 def program_of(exec_line):
-    """The program a desktop Exec line runs, or None when it is not usable."""
+    """The binary or Flatpak ID an Exec line runs, or None for a launcher."""
     try:
         parts = shlex.split(exec_line)
     except ValueError:
@@ -106,12 +109,14 @@ def program_of(exec_line):
     if not parts:
         return None
     program = parts[0]
-    base = os.path.basename(program)
-    if base in SANDBOX_RUNNERS or base in SHELLS or base in DISPATCHERS:
+    if os.path.basename(program) == "flatpak" and parts[1:2] == ["run"]:
+        # Exported .desktop files place --option=value flags before the ID.
+        # Never guess from a URL, a different command or an app argument.
+        app_id = next((p for p in parts[2:] if not p.startswith("-")), "")
+        return app_id if len(app_id) <= 255 and FLATPAK_ID.fullmatch(app_id) else None
+    if shared_launcher(program):
         return None
-    if base.startswith(DISPATCHER_PREFIXES):
-        return None
-    return program
+    return resolve(program)
 
 
 def resolve(program):
@@ -130,11 +135,15 @@ def resolve(program):
     if not candidate:
         return None
     candidate = os.path.realpath(candidate)
-    if not os.path.isfile(candidate) or not os.access(candidate, os.X_OK):
+    if shared_launcher(candidate) or not os.path.isfile(candidate) or not os.access(candidate, os.X_OK):
         return None
     # A program that runs as another user is a wrapper around the real app,
     # and a prefix match on it would catch everything launched through it.
-    if os.stat(candidate).st_mode & (stat.S_ISUID | stat.S_ISGID):
+    try:
+        mode = os.stat(candidate).st_mode
+    except OSError:
+        return None
+    if mode & (stat.S_ISUID | stat.S_ISGID):
         return None
     return candidate
 
@@ -157,10 +166,7 @@ def collect():
             if not parsed:
                 continue
             name, exec_line = parsed
-            program = program_of(exec_line)
-            if not program:
-                continue
-            path = resolve(program)
+            path = program_of(exec_line)
             if not path:
                 continue
             # Several entries can share one binary; the shortest name is
@@ -172,7 +178,8 @@ def collect():
 
 def main():
     by_path = collect()
-    apps = [{"value": path, "label": name, "description": path}
+    apps = [{"value": path, "label": name,
+             "description": path if path.startswith("/") else "Flatpak · " + path}
             for path, name in by_path.items()]
     apps.sort(key=lambda a: (a["label"].lower(), a["value"]))
     json.dump(apps, sys.stdout, separators=(",", ":"))

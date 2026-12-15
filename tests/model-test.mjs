@@ -1,5 +1,5 @@
 // Parser tests for Model.js, run with: node tests/model-test.mjs
-// Every CLI fixture is real output captured from windscribe-cli 2.25.8.
+// Small anonymized samples follow windscribe-cli 2.25.8.
 // The settings-file tests cover the string-list encoding the engine's
 // own Qt parser uses (ported in Model.js, verified against real QSettings)
 // and the bundled confedit.py writer.
@@ -26,7 +26,7 @@ function eq(name, actual, expected) {
 
 console.log("parseStatus: connected")
 {
-  const raw = readFileSync("/tmp/ws-status-conn.txt", "utf8")
+  const raw = readFileSync(join(dir, "fixtures", "status-conn.txt"), "utf8")
   const s = Model.parseStatus(raw)
   ok("signedIn", s.signedIn === true)
   ok("connected", s.connected === true)
@@ -66,15 +66,15 @@ console.log("parseStatus: connecting, checking, interference, error")
 
 console.log("parseLocations / groupLocations")
 {
-  const raw = readFileSync("/tmp/ws-locations.txt", "utf8")
+  const raw = readFileSync(join(dir, "fixtures", "locations.txt"), "utf8")
   const list = Model.parseLocations(raw)
-  ok("parses 202", list.length === 202, "got " + list.length)
+  ok("parses all rows", list.length === 10, "got " + list.length)
   const best = list[0]
   eq("best region", best.region, "Best Location")
   eq("best city", best.city, "Comfort Zone")
   ok("best 10gbps", best.tenGbps === true)
   const regions = Model.groupLocations(list)
-  ok("76 regions", regions.length === 76, "got " + regions.length)
+  ok("6 regions", regions.length === 6, "got " + regions.length)
   const use = regions.find(r => r.name === "US East")
   ok("US East exists", !!use)
   const ny = use.cities.find(c => c.name === "New York")
@@ -88,7 +88,7 @@ console.log("parseLocations / groupLocations")
 
 console.log("parseStatics")
 {
-  const raw = readFileSync("/tmp/ws-static.txt", "utf8")
+  const raw = readFileSync(join(dir, "fixtures", "static.txt"), "utf8")
   const list = Model.parseStatics(raw)
   ok("one static", list.length === 1, "got " + list.length)
   eq("city", list[0] && list[0].city, "Toronto")
@@ -97,7 +97,7 @@ console.log("parseStatics")
 
 console.log("connectedLine / parseConnected")
 {
-  const raw = readFileSync("/tmp/ws-connect.txt", "utf8")
+  const raw = readFileSync(join(dir, "fixtures", "connect.txt"), "utf8")
   const line = Model.connectedLine(raw)
   ok("line found", /^Connected to Toronto - Comfort Zone$/.test(line), "got " + JSON.stringify(line))
   const p = Model.parseConnected(raw)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Coordinated single-setting editor for Windscribe's preferences INI.
+"""Coordinated editor for Windscribe's preferences INI.
 
 The engine is a Qt app that watches ~/.config/Windscribe/windscribe_cli.conf,
 applies a change "as soon as the file is saved", and rewrites the same file
@@ -10,8 +10,9 @@ engine never saw. This helper closes both gaps as far as a non-Qt process
 can:
 
   * the file is read from disk at the moment of the edit, never from a cache
-  * exactly one Key=value line in one section changes; every other byte is
-    handed back exactly as found (no extra newline is ever added)
+  * the CLI edits a single Key=value line. The in-process update() API can
+    edit a group of related settings in one commit. Both preserve every
+    other byte (no extra newline is ever added)
   * the file is never created: a missing file, section or key is refused
   * the commit is an atomic exchange (Linux renameat2 RENAME_EXCHANGE):
     the staged file and the conf file swap names, so the helper ends up
@@ -156,7 +157,7 @@ def rewrite_line(line, key, value):
     """
     stripped = line.lstrip()
     indent = line[: len(line) - len(stripped)]
-    return indent + key + "=" + value
+    return indent + key + "=" + value + ("\r" if line.endswith("\r") else "")
 
 
 def read_lines(path):
@@ -626,7 +627,8 @@ def _confirm(run, ours, our_text, section, key):
         return EXIT_IOERR
     if active != ours:
         return "retry"  # a save landed after the commit; re-apply on it
-    print(value_of(our_text.split("\n"), section, key))
+    if key is not None:
+        print(value_of(our_text.split("\n"), section, key))
     return 0
 
 
@@ -700,6 +702,8 @@ def _commit(run, base, our_text, mode, section, key):
 
 
 def _report_race(run, section, key):
+    if key is None:
+        return EXIT_RACED
     try:
         landed = value_of(read_lines(run.conf), section, key)
     except OSError:
@@ -709,7 +713,7 @@ def _report_race(run, section, key):
     return EXIT_RACED
 
 
-def _edit(run, section, key, value):
+def _edit(run, transform, section, key):
     status = recover(run)
     if status == EXIT_RACED:
         return _report_race(run, section, key)
@@ -727,11 +731,12 @@ def _edit(run, section, key, value):
         base = identity(before)
         if identity(after) != base:
             continue  # a save landed mid-read; the copy may be stale
-        installed = edit_line(lines, section, key, value)
+        installed = transform(lines)
         if installed is None:
             return EXIT_MISSING
         if installed == lines:
-            print(value_of(lines, section, key))  # already so; nothing to write
+            if key is not None:
+                print(value_of(lines, section, key))
             return 0
         outcome = _commit(run, base, "\n".join(installed),
                           before.st_mode & 0o7777, section, key)
@@ -761,13 +766,13 @@ def _lock_editor(conf_path):
     return fd
 
 
-def main(argv):
-    if len(argv) != 5:
-        print(__doc__.strip(), file=sys.stderr)
-        return EXIT_REFUSED
-    path, section, key, value = argv[1], argv[2], argv[3], argv[4]
-    if "\n" in value or "\r" in value or "\x00" in value:
-        return EXIT_REFUSED
+def update(path, transform, *, section=None, key=None):
+    """Run a checked edit with the same lock, recovery and retry as the CLI.
+
+    For every new engine save, transform receives fresh lines. It must
+    return a new list, return None for missing settings, or raise to
+    refuse a conflict. Only the CLI requests a key printed to stdout.
+    """
     # Swaps act on names. A symlinked conf is edited where it really
     # lives, so the link itself is never replaced by a regular file.
     path = os.path.realpath(path)
@@ -777,7 +782,7 @@ def main(argv):
         return EXIT_IOERR
     run = Run(path, exchange_paths)
     try:
-        return _edit(run, section, key, value)
+        return _edit(run, transform, section, key)
     finally:
         run.close()
         try:
@@ -785,6 +790,17 @@ def main(argv):
         except OSError:
             pass
         os.close(lock_fd)
+
+
+def main(argv):
+    if len(argv) != 5:
+        print(__doc__.strip(), file=sys.stderr)
+        return EXIT_REFUSED
+    path, section, key, value = argv[1], argv[2], argv[3], argv[4]
+    if "\n" in value or "\r" in value or "\x00" in value:
+        return EXIT_REFUSED
+    return update(path, lambda lines: edit_line(lines, section, key, value),
+                  section=section, key=key)
 
 
 if __name__ == "__main__":

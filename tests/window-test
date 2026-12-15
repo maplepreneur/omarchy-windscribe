@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Compile and exercise the real views, service, IPC adapter and CLI parsers
+# in an offscreen Quickshell, with no access to the desktop or live CLI.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+base=$(mktemp -d)
+trap 'rm -rf "$base"' EXIT
+mkdir -p "$base"/{config,home/.config/Windscribe,home/.local/state/omarchy-windscribe,bin}
+ln -s "${OMARCHY_PATH:-/usr/share/omarchy}"/shell/{Commons,Ui} "$base/config/"
+mkdir "$base/config/plugin"
+cp ./*.qml ./*.js ./*.py "$base/config/plugin/"
+cp -r window "$base/config/plugin/"
+cp favicon.svg "$base/config/plugin/"
+mkdir "$base/home/.config/hypr"
+echo 'o.bind("SUPER + SHIFT + V", "Windscribe manager", "omarchy shell io.github.maplepreneur.omarchy-windscribe open")  -- managed by omarchy-windscribe shortcut' > "$base/home/.config/hypr/bindings.lua"
+# Keep personal application lists and tunnel counters out of test captures.
+sed -i 's|^    by_path = collect()|    by_path = {"/usr/bin/chromium": "Chromium", "org.mozilla.firefox": "Firefox", "/usr/bin/transmission-gtk": "Transmission", "/usr/bin/vlc": "VLC"}|' "$base/config/plugin/apps.py"
+ln -s /usr/bin/false "$base/bin/ls"
+cp tests/window.qml "$base/config/shell.qml"
+cp tests/fixtures/*.txt "$base/"
+cat > "$base/bin/windscribe-cli" <<'EOF'
+#!/bin/sh
+case "$*" in
+  status)
+    if test -e "$XDG_RUNTIME_DIR/offline"; then
+      echo "Login: Logged in"
+      echo "Connection: Disconnected"
+      echo "Internet: Unavailable"
+      if grep -q '^FirewallMode=Always On' "$XDG_CONFIG_HOME/Windscribe/windscribe_cli.conf"; then
+        echo "Firewall: Always On"
+      elif test -e "$XDG_RUNTIME_DIR/unblocked"; then
+        echo "Firewall: Off"
+      else
+        echo "Firewall: On"
+      fi
+    else
+      sed 's/203.0.113.12/203.0.113.24/;s/Firewall:    On/Firewall:    Always On/' "$XDG_RUNTIME_DIR/status-conn.txt"
+    fi ;;
+  locations) cat "$XDG_RUNTIME_DIR/locations.txt" ;;
+  "locations static") cat "$XDG_RUNTIME_DIR/static.txt" ;;
+  ports*) echo "443 80 53" ;;
+  "connect -n static 203.0.113.24"|"connect -n The 6") echo "$*" >> "$XDG_RUNTIME_DIR/actions" ;;
+  "disconnect -n") touch "$XDG_RUNTIME_DIR/offline" ;;
+  "firewall off") touch "$XDG_RUNTIME_DIR/unblocked" ;;
+  *) echo "$*" >> "$XDG_RUNTIME_DIR/unexpected"; exit 1 ;;
+esac
+EOF
+for name in nmcli notify-send hyprctl omarchy-launch-webapp systemd-run omarchy-launch-floating-terminal-with-presentation; do
+  ln -s /usr/bin/false "$base/bin/$name"
+done
+chmod +x "$base/bin/windscribe-cli"
+cat > "$base/home/.config/Windscribe/windscribe_cli.conf" <<'EOF'
+[Connection]
+Autoconnect=false
+FirewallMode=Always On
+AllowLANTraffic=false
+SplitTunnelingEnabled=false
+SplitTunnelingMode=Exclude
+SplitTunnelingApps=
+SplitTunnelingRoutes=
+EOF
+cat > "$base/home/.local/state/omarchy-windscribe/state.json" <<'EOF'
+{"profiles":[{"id":"work","name":"Work","title":"Toronto","subtitle":"Dedicated address","args":["static","203.0.113.24"],"color":"accent"}],"autoConnect":true}
+EOF
+export HOME="$base/home" XDG_RUNTIME_DIR="$base" XDG_CONFIG_HOME="$base/home/.config" XDG_STATE_HOME="$base/home/.local/state"
+export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_QPA_PLATFORMTHEME= QT_STYLE_OVERRIDE=
+export PATH="$base/bin:/usr/bin" XDG_CACHE_HOME="$base/cache" XDG_DATA_HOME="$base/data" DBUS_SESSION_BUS_ADDRESS=unix:path="$base/no-bus"
+unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE
+timeout 32 quickshell -p "$base/config" --no-color 2>&1 | tee "$base/log"
+if [[ $# -gt 0 ]]; then cp "$base"/sample*.png "$1/"; fi
+grep -q 'WINDOW_OK' "$base/log"
+test ! -s "$base/unexpected"
+test -f "$base/unblocked"
+test "$(cat "$base/actions")" = $'connect -n static 203.0.113.24\nconnect -n The 6'
+! grep -Eq 'ReferenceError|TypeError|Binding loop|Unable to assign|WINDOW_FAIL|Error:|[[:space:]]WARN qml' "$base/log"
