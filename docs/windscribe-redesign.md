@@ -57,7 +57,7 @@ The [interactive design](./windscribe-window.html) uses simulated data and never
 
 **Make recovery available from the main window.** The user joined hotel Wi-Fi that required signing in before Windscribe could connect. They could not turn off Always On to reach the sign-in page. Neither a working tunnel nor internet access should be needed to stop automatic retries or change the firewall locally.
 
-**Offer Sign in to Wi-Fi.** Ask for confirmation each time before temporarily pausing retries and lowering the firewall. Explain that other apps can also use the network outside the VPN during sign-in. Open the hotel’s login page and keep a warning on the W while protection is suspended.
+**Offer Wi-Fi sign-in in Auto or Manual mode.** Keep Always On and Always On+ intact and offer to open Protection for offline review. When sign-in is available, ask for confirmation each time before temporarily pausing retries and lowering the firewall. Explain that other apps can also use the network outside the VPN during sign-in. Open the hotel’s login page and keep a warning on the W while protection is suspended.
 
 **Restore protection automatically.** Start restoration as soon as that Wi-Fi gains internet access or five minutes elapse, whichever comes first. Show the countdown and **Restore now** throughout sign-in. Opening the page again must never extend the deadline.
 

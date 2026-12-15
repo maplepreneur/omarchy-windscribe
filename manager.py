@@ -771,6 +771,8 @@ class Manager:
             require(action in ("resume", "primary", "backup"), "Finish the protected reconnect or stop it first.")
         if action == "wifi":
             require(req.get("approved") is True, "Wi-Fi sign-in requires confirmation.")
+            # Reject stale approvals before touching retries or the resume target.
+            portal.check_mode(self.prefs.get("mode"), self.report.get("firewall"))
             resume = not d.get("paused") and bool(self.report.get("connected") or d.get("pending") or self.auto())
             target = self.session_target() if resume else d.get("target")
             choose = bool(resume and not target)

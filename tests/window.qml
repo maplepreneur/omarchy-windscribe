@@ -183,14 +183,15 @@ ShellRoot {
         break
       case 7: harness.check(view.page === "protection","protection shortcut"); harness.capture("protection"); break
       case 8:
-        view.wifiLogin()
-        harness.check(view.dialog.reason.includes("log out") && view.dialog.reason.includes("before your next login"),
-                      "explain session recovery and the pre-login gap before granting access")
+        view.navigate("wifi","")
+        harness.check(view.dialog.protection && !view.dialog.request && view.dialog.title.includes("Always On"),
+                      "Always On offers only the protection panel")
         harness.capture("wifi")
         break
       case 9:
-        harness.key(Qt.Key_Escape)
-        harness.check(!view.dialog,"dismiss Wi-Fi warning without changing the VPN")
+        harness.key(Qt.Key_Tab); harness.key(Qt.Key_Return)
+        harness.check(!view.dialog && view.page === "protection" && vpn.connected && vpn.actual.mode === "Always On",
+                      "review Wi-Fi restrictions without disconnecting or changing the firewall")
         view.editProfile(vpn.data.profiles[0])
         break
       case 10: harness.capture("profile"); break
@@ -251,6 +252,10 @@ ShellRoot {
         break
       case 25:
         harness.check(vpn.actual.mode === "Auto" && vpn.firewallLabel === "On","Auto can leave the firewall on")
+        view.wifiLogin()
+        harness.check(view.dialog.request?.action === "wifi" && view.dialog.reason.includes("unchanged"),
+                      "manual mode change allows a separate Wi-Fi confirmation")
+        harness.key(Qt.Key_Escape)
         vpn.changeFirewall()
         break
       case 26:
