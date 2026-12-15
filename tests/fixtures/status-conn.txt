@@ -1,0 +1,7 @@
+Login:       Logged in
+Connection:  Connected to Toronto - Comfort Zone
+Protocol:    WireGuard:443
+IP:          203.0.113.12 (VPN)
+Firewall:    On
+Data usage:  96.61 MB / Unlimited
+Internet:    Available

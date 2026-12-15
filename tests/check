@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# All isolated checks. Optional argument is a directory for QML captures.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+node tests/model-test.mjs
+node tests/locations-test.mjs
+for test_file in tests/*-test.py; do
+  echo "$test_file"
+  python3 -B "$test_file"
+done
+if [[ -x /usr/lib/qt6/bin/qmlformat ]]; then
+  for view in ./*.qml window/shell.qml tests/window.qml; do
+    /usr/lib/qt6/bin/qmlformat "$view" > /dev/null
+  done
+fi
+omarchy plugin validate .
+tests/window-test "$@"

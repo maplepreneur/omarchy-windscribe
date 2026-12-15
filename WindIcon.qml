@@ -5,8 +5,7 @@ import qs.Commons as Commons
 
 // The Windscribe "W" mark, drawn natively from Windscribe's own public
 // logo (windscribe.com/images/windscribe-logo-full.svg) so it takes the
-// theme foreground instead of the brand's white-on-dark, the same reason
-// the OmaProton widget redraws Proton's mark rather than scaling a bitmap.
+// theme foreground instead of using a fixed brand colour.
 //
 // Connected/disconnected is carried by the caller's color and opacity,
 // which is how the first-party widgets (dropbox, tailscale) signal state.

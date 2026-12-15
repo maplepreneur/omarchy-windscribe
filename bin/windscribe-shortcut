@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Opt in to a shortcut for the Windscribe manager on Lua-based Omarchy."""
+import argparse
+from functools import cache
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import confedit
+
+# Reuse the checked atomic writer, with separate recovery files for bindings.
+confedit.JOURNAL_NAME = ".omarchy-windscribe-shortcut-journal"
+confedit.STAGE_PREFIX = ".omarchy-windscribe-shortcut-stage-"
+
+MODIFIERS = {"SUPER": 64, "SHIFT": 1, "CTRL": 4, "ALT": 8}
+DEFAULT = "SUPER + SHIFT + V"
+DESCRIPTION = "Windscribe manager"
+COMMAND = "omarchy shell io.github.maplepreneur.omarchy-windscribe open"
+MARKER = "-- managed by omarchy-windscribe shortcut"
+
+
+def chord(value):
+    parts = [p.strip().upper() for p in value.split("+")]
+    key = parts.pop()
+    if not parts:
+        parts = ["SUPER", "SHIFT"]
+    if (len(set(parts)) != len(parts) or set(parts) - MODIFIERS.keys()
+            or not re.fullmatch(r"[A-Z0-9]|F(?:[1-9]|1[0-2])", key)):
+        raise ValueError("Choose modifiers and a letter, digit or F1–F12, for example SUPER+SHIFT+V.")
+    return " + ".join([m for m in MODIFIERS if m in parts] + [key])
+
+
+def binding(keys):
+    return f'o.bind("{keys}", "{DESCRIPTION}", "{COMMAND}")  {MARKER}'
+
+
+def locate(lines):
+    # Never remove a hand-written binding, even for this same command.
+    tagged = [(i, line.removesuffix("\r")) for i, line in enumerate(lines) if MARKER in line]
+    if not tagged:
+        return None, None
+    if len(tagged) == 1:
+        i, line = tagged[0]
+        match = re.match(r'o\.bind\("([A-Z0-9 +]+)"', line)
+        if match and line == binding(chord(match[1])):
+            return i, match[1]
+    raise ValueError("The managed shortcut was edited or duplicated. Review bindings.lua before retrying.")
+
+
+def edit(path, expected, replacement):
+    def transform(lines):
+        i, saved = locate(lines)
+        if saved != expected:
+            raise RuntimeError("The shortcut changed while saving. Check bindings.lua and retry.")
+        updated = list(lines)
+        if replacement is None:
+            del updated[i]
+        elif i is None:
+            # An independent first line preserves even a missing final newline.
+            updated.insert(0, binding(replacement) + ("\r" if lines[0].endswith("\r") else ""))
+        else:
+            updated[i] = binding(replacement) + ("\r" if lines[i].endswith("\r") else "")
+        return updated
+
+    if confedit.update(str(path), transform):
+        raise RuntimeError("Cannot safely save bindings.lua. Check permissions and retry.")
+
+
+def hyprctl(*args):
+    try:
+        return subprocess.run(["hyprctl", *args], stdin=subprocess.DEVNULL, capture_output=True,
+                              encoding="utf-8", errors="replace", timeout=4, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError("Hyprland did not respond. Run this command inside your Omarchy session.") from exc
+
+
+def bindings():
+    try:
+        rows = json.loads(hyprctl("-j", "binds"))
+    except json.JSONDecodeError:
+        # Hyprland 0.56.0 can emit invalid JSON for Lua bindings. Its text
+        # output still includes one modmask, key and description per block.
+        blocks = re.split(r"^bind[^\n]*\n", hyprctl("binds"), flags=re.M)
+        rows = [dict(re.findall(r"^\t(\w+): (.*)$", b, re.M)) for b in blocks[1:]] or None
+    if not isinstance(rows, list) or not all(
+        isinstance(row, dict) and isinstance(row.get("key"), str)
+        and str(row.get("modmask", "")).isdigit() for row in rows
+    ):
+        raise RuntimeError("Cannot read Hyprland bindings. No shortcut can be verified.")
+    return rows
+
+
+@cache
+def keycodes(key):
+    # A code: binding can claim the same physical key as a named shortcut.
+    # Like Omarchy's keybinding menu, resolve against the leading XKB layout.
+    args = ["xkbcli", "how-to-type", "--disable-compose", "--keysym"]
+    try:
+        for option in ("layout", "variant"):
+            info = json.loads(hyprctl("-j", "getoption", "input:kb_" + option))
+            value = info["str"].split(",")[0].strip()
+            if value not in ("", "[[EMPTY]]"):
+                if not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+                    raise ValueError()
+                args.extend(["--" + option, value])
+        args.append(key.lower() if len(key) == 1 else key)
+        table = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               check=True, timeout=4).stdout
+        codes = set(re.findall(r"^(\d+)\s+\w+\s+\d+\s", table, re.M))
+        if codes:
+            return codes
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    raise RuntimeError("Cannot check physical key bindings. Check your layout and xkbcli installation.")
+
+
+def active(keys, managed):
+    *mods, key = keys.split(" + ")
+    mask = sum(MODIFIERS[m] for m in mods)
+    matches = []
+    for row in bindings():
+        if int(row["modmask"]) != mask:
+            continue
+        name = row["key"].split("+")[-1].strip().upper()
+        code = name[5:] if name.startswith("CODE:") else str(row.get("keycode", 0))
+        if name == key or (code.isdigit() and code != "0" and code in keycodes(key)):
+            matches.append(row)
+    if not matches:
+        return False
+    if len(matches) == 1 and managed and matches[0].get("description") == DESCRIPTION:
+        return True
+    raise RuntimeError(f"{keys} is already in use. Choose another shortcut with --key.")
+
+
+def reload_config():
+    hyprctl("reload")
+    if hyprctl("configerrors"):
+        raise RuntimeError("Hyprland reports configuration errors. Check hyprctl configerrors.")
+
+
+def run(action, requested):
+    directory = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "hypr"
+    path = directory / "bindings.lua"
+    if not path.is_file():
+        raise RuntimeError("Cannot find hypr/bindings.lua. This installer requires Lua-based Omarchy.")
+    if action != "check" and path.resolve().with_name(confedit.JOURNAL_NAME).exists():
+        if confedit.update(str(path), lambda lines: lines):
+            raise RuntimeError("An interrupted shortcut edit needs recovery. Review bindings.lua.")
+    _, saved = locate(confedit.read_lines(path))
+    keys = chord(requested) if requested is not None else saved or DEFAULT
+    if action == "remove":
+        if not saved:
+            return "No managed shortcut to remove."
+        if saved != keys:
+            raise ValueError(f"The managed shortcut is {saved}. Use remove without --key to remove it.")
+        edit(path, saved, None)
+        try:
+            reload_config()
+        except RuntimeError as exc:
+            raise RuntimeError(f"Removed {saved} from bindings.lua. Reload unconfirmed. {exc}") from exc
+        return f"Removed {saved}."
+
+    if active(keys, keys == saved):
+        return f"{keys} already opens the Windscribe manager."
+    if action == "check":
+        if keys == saved:
+            raise RuntimeError(f"{keys} is saved but inactive. Check your Hyprland configuration.")
+        return f"{keys} is available."
+    if hyprctl("configerrors"):
+        raise RuntimeError("Fix existing Hyprland configuration errors before installing a shortcut.")
+    if saved != keys:
+        edit(path, saved, keys)
+    try:
+        reload_config()
+        for _ in range(6):
+            if active(keys, True):
+                return f"Installed {keys} for the Windscribe manager."
+            time.sleep(0.1)
+        raise RuntimeError("Hyprland did not register the shortcut. Check that it loads hypr/bindings.lua.")
+    except RuntimeError as exc:
+        if saved == keys:
+            raise
+        # Undo only our line. Preserve other edits made during the reload.
+        edit(path, keys, saved)
+        try:
+            reload_config()
+        except RuntimeError as error:
+            raise RuntimeError(f"Restored bindings.lua. Reload unconfirmed. {error}") from error
+        raise RuntimeError(f"{exc} Reverted the shortcut change.") from exc
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["check", "install", "remove"])
+    parser.add_argument("--key", help="e.g. W for SUPER+SHIFT+W, or SUPER+CTRL+F12")
+    args = parser.parse_args()
+    try:
+        print(run(args.action, args.key))
+    except (OSError, ValueError, RuntimeError) as error:
+        sys.exit(str(error))
